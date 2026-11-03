@@ -34,20 +34,28 @@ def dr_api_response(func):
                 json_data.update(request.args.to_dict(flat=True))
 
             # 2) JSON body（POST / PUT）
-            raw = request.get_data()
-            if raw:
-                try:
-                    body = json.loads(raw.decode("utf-8"))
-                except json.JSONDecodeError:
-                    return jsonify({"code": 50000, "res": "Invalid JSON format"})
+            # ★ 核心修改：必须加上 request.is_json 判断，防止把 multipart/form-data 中的二进制文件当 UTF-8 解析
+            if request.is_json:
+                raw = request.get_data()
+                if raw:
+                    try:
+                        body = json.loads(raw.decode("utf-8"))
+                    except UnicodeDecodeError:
+                        # 容错：兼容可能由某些客户端发送的 GBK/GB18030 编码的 JSON
+                        try:
+                            body = json.loads(raw.decode("gb18030"))
+                        except Exception as e:
+                            return jsonify({"code": 50000, "res": f"JSON 编码解码失败: {str(e)}"})
+                    except json.JSONDecodeError:
+                        return jsonify({"code": 50000, "res": "Invalid JSON format"})
 
-                if isinstance(body, dict):
-                    json_data.update(body)
-                elif isinstance(body, list):
-                    # 兼容「直接传数组」的批量接口：import_patients
-                    json_data["_list"] = body
-                else:
-                    json_data["_raw"] = body
+                    if isinstance(body, dict):
+                        json_data.update(body)
+                    elif isinstance(body, list):
+                        # 兼容「直接传数组」的批量接口：import_patients
+                        json_data["_list"] = body
+                    else:
+                        json_data["_raw"] = body
 
             # 3) 路径参数（如 <int:patient_id>）
             if kwargs:

@@ -338,24 +338,20 @@ def do_update():
     if now.hour < 7 or now.hour > 18:
         return
     # 查询最近新登录过 ip 列表
-    login_check_url = "http://192.168.3.240:6093/mz_logincheck"
-    if global_config.run_in_local:
-        login_check_url = "http://192.168.124.8:6080/mz_logincheck"
-
     # 获取5分钟前的时间
     time_filter = datetime.now() - timedelta(minutes=5)
-    login_data = []
-    try:
-        response = requests.post(
-            login_check_url,
-            json={"start_t": time_filter.strftime("%Y-%m-%d %H:%M:%S")},
-            timeout=10
-        )
-        data = response.text
-        data = json.loads(data)
-        login_data = data.get('data')
-    except Exception as e:
-        logger.error(f'门诊登录查询方法失败：{e.__str__()}')
+
+    redis_client = redis.Redis(connection_pool=pool)
+    room_list = redis_client.hvals(APPT_ROOMS_KEY)
+    room_list = [json.loads(item) for item in room_list]
+    ips = [room.get('ip') for room in room_list if room.get('ip')]
+    ips = list(set(ips))
+    ips = ', '.join(f"'{ip}'" for ip in ips)
+    login_data = global_tools.call_new_his_pg(f""" select t1.ip, t2.zhigongxm, t1.caozuosj 
+            from df_zhushuju.rz_xitongrz t1 left join df_zhushuju.gy_zhigongda t2 on t1.caozuoren = t2.zhigongid 
+            where t1.caozuosj > '{time_filter.strftime("%Y-%m-%d %H:%M:%S")}' 
+            and t1.caozuolx = '登录系统' and t1.ip in ({ips}) """)
+
     if not login_data:
         return
     # 构建 IP -> 医生姓名 映射

@@ -38,14 +38,29 @@ def _clean_cell(v):
         if f.is_integer():
             return str(int(f))
         return repr(f)
-    return str(v).strip()
+
+    # 针对特殊字符和乱码做防御性处理
+    try:
+        return str(v).strip()
+    except Exception:
+        return ""
 
 
 def _parse_xlsx(content: bytes) -> list[dict]:
+    # 1. 校验文件头（防止 xls 或 csv 改后缀）
+    if not content.startswith(b'PK\x03\x04'):
+        raise Exception(400,
+                       "文件格式错误：这不是有效的 .xlsx 文件。如果您原本是 .xls 或 .csv，请在 Excel 中“另存为” .xlsx 格式后再上传。")
+
     try:
         wb = load_workbook(io.BytesIO(content), read_only=True, data_only=True)
     except Exception as e:
-        raise Exception(400, f"Excel 解析失败: {e}")
+        # 2. 防御性处理异常信息，防止 str(e) 里包含非法字节导致再次报错
+        try:
+            err_msg = str(e).encode('utf-8', errors='replace').decode('utf-8')
+        except Exception:
+            err_msg = "未知解析错误"
+        raise Exception(400, f"Excel 解析失败，文件可能已损坏或包含特殊字符: {err_msg}")
 
     ws = wb.active
     rows = list(ws.iter_rows(values_only=True))
@@ -146,9 +161,18 @@ def import_file(json_data):
             raise Exception(400, "不支持 .xls 旧格式，请另存为 .xlsx")
         elif name.endswith(".json"):
             try:
-                raw_items = jsonlib.loads(content.decode("utf-8"))
+                try:
+                    content_str = content.decode('utf-8')
+                except UnicodeDecodeError:
+                    try:
+                        content_str = content.decode('gbk')
+                    except UnicodeDecodeError:
+                        content_str = content.decode('gbk')
+
+                raw_items = jsonlib.loads(content_str)
             except Exception as e:
                 raise Exception(400, f"JSON 解析失败: {e}")
+
             if not isinstance(raw_items, list):
                 raise Exception(400, "JSON 根节点必须是数组")
         else:

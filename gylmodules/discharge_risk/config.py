@@ -1,14 +1,14 @@
 import os
 
-# MYSQL_URL = os.getenv(
-#     "MYSQL_URL",
-#     "mysql+pymysql://root:gyl.2015@127.0.0.1:3306/nsyy_gyl?charset=utf8mb4",
-# )
-
 MYSQL_URL = os.getenv(
     "MYSQL_URL",
-    "mysql+pymysql://gyl:123456@127.0.0.1:3306/nsyy_gyl?charset=utf8mb4",
+    "mysql+pymysql://root:gyl.2015@127.0.0.1:3306/nsyy_gyl?charset=utf8mb4",
 )
+
+# MYSQL_URL = os.getenv(
+#     "MYSQL_URL",
+#     "mysql+pymysql://gyl:123456@127.0.0.1:3306/nsyy_gyl?charset=utf8mb4",
+# )
 REDIS_URL = os.getenv("REDIS_URL", "redis://127.0.0.1:6379/2")
 
 SCORE_VERSION = "v1.1-20261028"

@@ -671,6 +671,11 @@ def manual_report_cv(json_data):
     # 特殊处理心电危急值
     json_data = special_treatment_xindian_cv(json_data)
 
+    if not json_data['ward_id']:
+        json_data['ward_id'] = 0
+    if not json_data['dept_id']:
+        json_data['dept_id'] = 0
+
     # 插入危机值
     fileds = ','.join(json_data.keys())
     args = str(tuple(json_data.values()))
@@ -866,6 +871,11 @@ def create_cv_by_system(json_data, cv_source):
 
     # 特殊处理心电危急值
     cvd = special_treatment_xindian_cv(cvd)
+
+    if not cvd['ward_id']:
+        cvd['ward_id'] = 0
+    if not cvd['dept_id']:
+        cvd['dept_id'] = 0
 
     db = DbUtil(global_config.DB_HOST, global_config.DB_USERNAME, global_config.DB_PASSWORD,
                 global_config.DB_DATABASE_GYL)

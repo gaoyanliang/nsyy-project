@@ -22,11 +22,16 @@ def is_not_empty(v) -> bool:
 
 
 def parse_datetime(v) -> datetime | None:
+    if v is None:
+        return None
+
+    # 如果已经是 datetime 对象，直接返回（兼容定时任务从数据库直接取出的对象）
     if isinstance(v, datetime):
         return v
     if isinstance(v, date):
         return datetime(v.year, v.month, v.day)
 
+    # 处理 Excel 序列号（纯数字情况）
     if isinstance(v, (int, float)) and not isinstance(v, bool):
         f = float(v)
         if 1 < f < 100000:
@@ -54,21 +59,39 @@ def parse_datetime(v) -> datetime | None:
         pass
 
     fmts = [
+        # 原有的格式
         "%d/%m/%Y %H:%M:%S", "%d/%m/%Y %H:%M", "%d/%m/%Y",
         "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d",
-        "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M:%S.%f", "%Y-%m-%dT%H:%M",
+        "%Y-%m-%dT%H:%M:%S", "%Y-%m-%dT%H:%M",
         "%Y/%m/%d %H:%M:%S", "%Y/%m/%d %H:%M", "%Y/%m/%d",
         "%d-%m-%Y %H:%M:%S", "%d-%m-%Y %H:%M", "%d-%m-%Y",
         "%Y.%m.%d %H:%M:%S", "%Y.%m.%d",
         "%Y年%m月%d日 %H:%M:%S", "%Y年%m月%d日 %H:%M", "%Y年%m月%d日",
         "%Y%m%d %H:%M:%S", "%Y%m%d",
         "%m/%d/%Y %H:%M:%S", "%m/%d/%Y",
+
+        # ★ 新增：支持带毫秒（%f）的格式
+        "%d/%m/%Y %H:%M:%S.%f",
+        "%Y-%m-%d %H:%M:%S.%f",
+        "%Y-%m-%dT%H:%M:%S.%f",
+        "%Y/%m/%d %H:%M:%S.%f",
+        "%d-%m-%Y %H:%M:%S.%f"
     ]
-    for f in fmts:
+
+    for fmt in fmts:
         try:
-            return datetime.strptime(t, f)
+            return datetime.strptime(t, fmt)
         except ValueError:
             continue
+
+    # 如果实在解析不了，有些系统日期是 "28/10/2026 16:49:52.294 " 后面带乱七八糟字符的
+    # 可以尝试截取掉毫秒，只保留到秒（例如：只截取前 19 位，如果长度够的话）
+    if len(t) > 19 and "." in t:
+        try:
+            return datetime.strptime(t[:19], "%d/%m/%Y %H:%M:%S")
+        except ValueError:
+            pass
+
     return None
 
 def parse_age(v) -> tuple[int | None, str | None]:
