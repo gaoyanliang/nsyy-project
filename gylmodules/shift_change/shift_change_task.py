@@ -23,7 +23,7 @@ logging.basicConfig(
         # 输出到控制台
         logging.StreamHandler(sys.stdout),
         # 输出到同级目录的日志文件
-        logging.FileHandler(f'shift_change_task.log')
+        # logging.FileHandler(f'shift_change_task.log')
     ]
 )
 # 设置第三方库日志级别为 WARNING
@@ -101,7 +101,7 @@ def query_shoushu_patient_zhuyuanhao():
         return []
 
     # 查询所有手术患者的患者情况
-    patient_info_sql = """select y.bingrenzyid, y.dangqiancwbm 床号, y.xingming 姓名, y.zhuyuanhao 住院号,
+    patient_info_sql = r"""select y.bingrenzyid, y.dangqiancwbm 床号, y.xingming 姓名, y.zhuyuanhao 住院号,
 	y.bingrenid "病人id", y.xingbiemc 性别, y.nianling 年龄, y.dangqianbqmc 所在病区, y.dangqianbqid 所在病区id,
 	y.zhuzhiysxm 主治医生姓名, coalesce(case
    		 when  (xpath('string(//node[@name="目前诊断"])', aa.wenjiannr::xml))[1]::text ~ '2[\.、]' 
@@ -1415,7 +1415,7 @@ def merge_patient_records(patient_list):
 def query_cv_zhenduan(zhuyuanhao_list):
     start_time = time.time()
     id_list = ','.join(f"'{zhuyuanhao}'" for zhuyuanhao in zhuyuanhao_list)
-    sql = f"""
+    sql = rf"""
             select zb.zhuyuanhao 住院号, zb.bingrenid "病人id", zb.bingrenzyid, case when (xpath('string(//node[@name="初步诊断"])', 
             wb2.wenjiannr::xml))[1]::text ~ '2[\.、]' then regexp_replace((xpath('string(//node[@name="初步诊断"])', 
             wb2.wenjiannr::xml))[1]::text, '2[\.、].*$', '\1') else (xpath('string(//node[@name="初步诊断"])', 
@@ -1761,6 +1761,10 @@ def upcoming_shifts_grouped() -> Dict[Tuple[str, str], List[Dict]]:
     return shift_groups
 
 
+# cron 批量任务锁
+TIMED_LOCK = "shift_change:timed:lock"
+
+
 """ 定时执行交接班 """
 def timed_shift_change():
     if datetime.now().hour in [0, 1, 2, 3, 4, 5, 23]:
@@ -1769,7 +1773,7 @@ def timed_shift_change():
 
     redis_client = redis.Redis(connection_pool=pool)
     # 尝试设置键，只有当键不存在时才设置成功.  ex=600 表示过期时间 120 秒（2 分钟），nx=True 表示不存在时才设置
-    if not redis_client.set("timed_shift_change", 1, ex=180, nx=True):
+    if not redis_client.set(TIMED_LOCK, 1, ex=600, nx=True):
         logger.warning("已有交接班任务在执行，本次跳过")
         return
 
@@ -1778,98 +1782,104 @@ def timed_shift_change():
         shift_groups = upcoming_shifts_grouped()
     except Exception as e:
         logger.error(f"获取即将交班科室列表失败：{e}")
+        redis_client.delete(TIMED_LOCK)
         return
 
     if not shift_groups:
         logger.info(f"没有即将交班科室")
-        redis_client.delete(f"timed_shift_change")
+        redis_client.delete(TIMED_LOCK)
         return
 
-    doctor_shift_groups = defaultdict(list)
-    nursing_shift_groups = defaultdict(list)
+    try:
 
-    shift_classes = 1
-    # 按班次类型和时间段排序输出
-    for (shift_class, time_slot), departments in sorted(shift_groups.items()):
-        shift_classes = shift_class
-        for dept in departments:
-            if int(dept['shift_type']) == 1:
-                doctor_shift_groups[time_slot].append(dept['dept_id'])
-            else:
-                nursing_shift_groups[time_slot].append(dept['dept_id'])
+        doctor_shift_groups = defaultdict(list)
+        nursing_shift_groups = defaultdict(list)
 
-    if not doctor_shift_groups and not nursing_shift_groups:
-        return
+        shift_classes = 1
+        # 按班次类型和时间段排序输出
+        for (shift_class, time_slot), departments in sorted(shift_groups.items()):
+            shift_classes = shift_class
+            for dept in departments:
+                if int(dept['shift_type']) == 1:
+                    doctor_shift_groups[time_slot].append(dept['dept_id'])
+                else:
+                    nursing_shift_groups[time_slot].append(dept['dept_id'])
 
-    shoushu_patients = []
-    if int(shift_classes) == 3:
-        shoushu_patients = query_shoushu_patient_zhuyuanhao()
+        if not doctor_shift_groups and not nursing_shift_groups:
+            redis_client.delete(TIMED_LOCK)
+            return
 
-    with DbUtil(global_config.DB_HOST, global_config.DB_USERNAME,
-                global_config.DB_PASSWORD, global_config.DB_DATABASE_GYL) as db:
-        all_sqls = db.query_all("select * from nsyy_gyl.scs_reg_sql")
-        reg_sqls = {item.get('sid'): item for item in all_sqls}
+        shoushu_patients = []
+        if int(shift_classes) == 3:
+            shoushu_patients = query_shoushu_patient_zhuyuanhao()
 
-    # 抓取医生交接班数据
-    if doctor_shift_groups:
-        for time_slot, dept_list in doctor_shift_groups.items():
-            try:
-                doctor_shift_change(reg_sqls, shift_classes, time_slot, dept_list)
-            except Exception as e:
-                logger.warning(f"医生 {time_slot} 交班异常: {e}")
+        with DbUtil(global_config.DB_HOST, global_config.DB_USERNAME,
+                    global_config.DB_PASSWORD, global_config.DB_DATABASE_GYL) as db:
+            all_sqls = db.query_all("select * from nsyy_gyl.scs_reg_sql")
+            reg_sqls = {item.get('sid'): item for item in all_sqls}
 
-    if nursing_shift_groups:
-        for time_slot, dept_list in nursing_shift_groups.items():
-            if '1000961' in dept_list:
-                # 妇产科
+        # 抓取医生交接班数据
+        if doctor_shift_groups:
+            for time_slot, dept_list in doctor_shift_groups.items():
                 try:
-                    shoushu = [item for item in shoushu_patients if str(item.get('所在病区id')) == '1000961']
-                    ob_gyn_shift_change(reg_sqls, shift_classes, time_slot, shoushu)
+                    doctor_shift_change(reg_sqls, shift_classes, time_slot, dept_list)
                 except Exception as e:
-                    logger.warning(f"妇产科 {time_slot} 交接班异常: {e}")
+                    logger.warning(f"医生 {time_slot} 交班异常: {e}")
 
-            if '1000962' in dept_list:
-                # ICU 重症
+        if nursing_shift_groups:
+            for time_slot, dept_list in nursing_shift_groups.items():
+                if '1000961' in dept_list:
+                    # 妇产科
+                    try:
+                        shoushu = [item for item in shoushu_patients if str(item.get('所在病区id')) == '1000961']
+                        ob_gyn_shift_change(reg_sqls, shift_classes, time_slot, shoushu)
+                    except Exception as e:
+                        logger.warning(f"妇产科 {time_slot} 交接班异常: {e}")
+
+                if '1000962' in dept_list:
+                    # ICU 重症
+                    try:
+                        icu_shift_change(reg_sqls, shift_classes, time_slot)
+                    except Exception as e:
+                        logger.warning(f"重症 ICU {time_slot} 交接班异常: {e}")
+
+                if '1000965' in dept_list:
+                    # AICU
+                    try:
+                        shoushu = []
+                        aicu_shift_change(reg_sqls, shift_classes, time_slot, '1000965')
+                    except Exception as e:
+                        logger.warning(f"AICU {time_slot} 交接班异常: {e}")
+
+                if '1001120' in dept_list:
+                    # CCU
+                    try:
+                        shoushu = []
+                        aicu_shift_change(reg_sqls, shift_classes, time_slot, '1001120')
+                    except Exception as e:
+                        logger.warning(f"CCU {time_slot} 交接班异常: {e}")
+
+
+                if '1001005' in dept_list:
+                    # EICU 护理单元
+                    try:
+                        shoushu = [item for item in shoushu_patients if str(item.get('所在病区id')) == '1001005']
+                        general_dept_shift_change(reg_sqls, shift_classes, time_slot, ['1001005'], shoushu)
+                    except Exception as e:
+                        logger.warning(f"EICU 护理单元 {time_slot} 交接班异常: {e}")
+
+                # 排除特殊科室
+                dept_id_list = [dept_id for dept_id in dept_list if
+                                dept_id not in ['1000961', '1000962', '1000965', '1001120', '1001005']]
                 try:
-                    icu_shift_change(reg_sqls, shift_classes, time_slot)
+                    shoushu = [item for item in shoushu_patients if str(item.get('所在病区id')) in dept_id_list]
+                    general_dept_shift_change(reg_sqls, shift_classes, time_slot, dept_id_list, shoushu)
                 except Exception as e:
-                    logger.warning(f"重症 ICU {time_slot} 交接班异常: {e}")
-
-            if '1000965' in dept_list:
-                # AICU
-                try:
-                    shoushu = []
-                    aicu_shift_change(reg_sqls, shift_classes, time_slot, '1000965')
-                except Exception as e:
-                    logger.warning(f"AICU {time_slot} 交接班异常: {e}")
-
-            if '1001120' in dept_list:
-                # CCU
-                try:
-                    shoushu = []
-                    aicu_shift_change(reg_sqls, shift_classes, time_slot, '1001120')
-                except Exception as e:
-                    logger.warning(f"CCU {time_slot} 交接班异常: {e}")
-
-
-            if '1001005' in dept_list:
-                # EICU 护理单元
-                try:
-                    shoushu = [item for item in shoushu_patients if str(item.get('所在病区id')) == '1001005']
-                    general_dept_shift_change(reg_sqls, shift_classes, time_slot, ['1001005'], shoushu)
-                except Exception as e:
-                    logger.warning(f"EICU 护理单元 {time_slot} 交接班异常: {e}")
-
-            # 排除特殊科室
-            dept_id_list = [dept_id for dept_id in dept_list if
-                            dept_id not in ['1000961', '1000962', '1000965', '1001120', '1001005']]
-            try:
-                shoushu = [item for item in shoushu_patients if str(item.get('所在病区id')) in dept_id_list]
-                general_dept_shift_change(reg_sqls, shift_classes, time_slot, dept_id_list, shoushu)
-            except Exception as e:
-                logger.warning(f"护理 {time_slot} 交班异常: {e}")
-
-    redis_client.delete(f"timed_shift_change")
+                    logger.warning(f"护理 {time_slot} 交班异常: {e}")
+    except Exception as e:
+        logger.error(f"交接班异常: {e}")
+    finally:
+        redis_client.delete(TIMED_LOCK)
 
 
 """单独执行某一个科室 某一个班次的交接班"""
@@ -1915,14 +1925,16 @@ def single_run_shift_change(json_data):
         reg_sqls = {item.get('sid'): item for item in all_sqls}
 
     redis_client = redis.Redis(connection_pool=pool)
-    if not redis_client.set(f"timed_shift_change", 2, ex=90, nx=True):
-        raise Exception("有正在执行的交接班任务，请稍后重试")
+    if redis_client.exists(TIMED_LOCK):
+        raise Exception("批量任务正在执行，请稍后")
 
+    lock_key = f"shift_change:{str(dept_id)}"
+    lock_acquired = False
     # 尝试设置键，只有当键不存在时才设置成功.  ex=600 表示过期时间 600 秒（10 分钟），nx=True 表示不存在时才设置
-    if not patient_id and not global_config.run_in_local and not redis_client.set(f"shift_change:{str(dept_id)}",
-                                                                              dept_id, ex=130, nx=True):
-        redis_client.delete(f"timed_shift_change")
-        raise Exception('请先歇一歇，给系统一点反应时间（5分钟刷一次）')
+    if not patient_id and not global_config.run_in_local:
+        if not redis_client.set(lock_key, dept_id, ex=300, nx=True):
+            raise Exception('请先歇一歇，给系统一点反应时间（5分钟刷一次）')
+        lock_acquired = True
 
     try:
         shoushu_patients = []
@@ -1948,24 +1960,20 @@ def single_run_shift_change(json_data):
             if len(dept_list) == 1 and ('1000965' in dept_list or '1001120' in dept_list):
                 # AICU/CCU交接班
                 aicu_shift_change(reg_sqls, shift_classes, time_slot, dept_list[0], True, patient_id)
-                redis_client.delete(f"timed_shift_change")
                 return
             if len(dept_list) == 1 and '1000961' in dept_list:
                 # 妇产科交接班
                 shoushu = [item for item in shoushu_patients if str(item.get('所在病区id')) == '1000961']
                 ob_gyn_shift_change(reg_sqls, shift_classes, time_slot, shoushu, True, patient_id)
-                redis_client.delete(f"timed_shift_change")
                 return
             if len(dept_list) == 1 and '1000962' in dept_list:
                 # 重症 ICU 交接班
                 icu_shift_change(reg_sqls, shift_classes, time_slot, True, patient_id, bingrenzyid)
-                redis_client.delete(f"timed_shift_change")
                 return
             if len(dept_list) == 1 and '1001005' in dept_list:
                 # EICU 护理单元
                 shoushu = [item for item in shoushu_patients if str(item.get('所在病区id')) == '1001005']
                 general_dept_shift_change(reg_sqls, shift_classes, time_slot, ['1001005'], shoushu, True, patient_id)
-                redis_client.delete(f"timed_shift_change")
                 return
 
             # 普通护理交接班
@@ -1975,9 +1983,9 @@ def single_run_shift_change(json_data):
             raise Exception("未知的交接班类型")
     except Exception as e:
         logger.warning(f"{time_slot} 交班异常: {e}")
-        redis_client.delete(f"shift_change:{dept_id}")
-        redis_client.delete(f"timed_shift_change")
-    redis_client.delete(f"timed_shift_change")
+    finally:
+        if lock_acquired:  # ← 只有真正 SET 过才删
+            redis_client.delete(lock_key)
 
 
 """判断当前时间是否处于这两个过渡时间段内。"""
