@@ -733,12 +733,14 @@ def doc_patient_list(jdata):
     if jdata.get('start_d', '') and jdata.get('end_d', ''):
         sql = sql + f" and 出院时间 between '{jdata['start_d']} 00:00:00' and '{jdata['end_d']} 23:59:59'"
         count_sql = count_sql + f" and 出院时间 between '{jdata['start_d']} 00:00:00' and '{jdata['end_d']} 23:59:59'"
-    if jdata.get('doc_name', ''):
-        sql = sql + f" and 住院医师 {ls_to_search(jdata['doc_name'])}"
-        count_sql = count_sql + f" and 住院医师 {ls_to_search(jdata['doc_name'])}"
+
     if jdata.get('dept_name', ''):
         sql = sql + f" and 出院科室 {ls_to_search(jdata['dept_name'])}"
         count_sql = count_sql + f" and 出院科室 {ls_to_search(jdata['dept_name'])}"
+    else:
+        if jdata.get('doc_name', ''):
+            sql = sql + f" and 住院医师 {ls_to_search(jdata['doc_name'])}"
+            count_sql = count_sql + f" and 住院医师 {ls_to_search(jdata['doc_name'])}"
 
     sql = sql + " order by 出院时间 desc"
     count_sql = count_sql + " order by 出院时间 desc"

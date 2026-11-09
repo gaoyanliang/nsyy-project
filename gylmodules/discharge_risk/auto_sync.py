@@ -1,6 +1,9 @@
-import logging
+#!/usr/bin/env python3
 import sys
+sys.path.insert(0, '/home/gyl/312')  # 就这一行！
 
+
+import logging
 from gylmodules import global_tools
 from gylmodules.discharge_risk.crud import import_many
 from gylmodules.discharge_risk.database import SessionLocal
