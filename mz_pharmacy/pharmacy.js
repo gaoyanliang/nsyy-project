@@ -183,64 +183,43 @@ function updateClock() {
 
 // ==================== 加载数据 ====================
 async function loadAllData() {
-    await Promise.all([
-        loadPendingPatients(),
-        loadCompletedPatients()
-    ]);
+    await Promise.all([loadPendingPatients(), loadCompletedPatients()]);
 }
 
 async function loadPendingPatients() {
     try {
-        const response = await fetch(`${API_BASE}/api/queue/list?business_id=${business_id}&status=waiting`);
+        const response = await fetch(`${API_BASE}/api/pharmacy/dispensing-queue`);
         if (response.ok) {
             const data = await response.json();
-            const oldPendingCount = pendingPatients.filter(p => {
-                const state = parseInt(p.medication_state);
-                return state === 0 || state === 1;
-            }).length;
-
-            pendingPatients = data.queues || [];
-            console.log('获取待取药列表成功:', data);
+            pendingPatients = data.to_dispense || [];   // medication_state=0
+            console.log('待配药列表:', pendingPatients.length);
             updatePatientCount('pendingCount', pendingPatients.length);
-            renderPatientList();
+            if (currentTab === 'pending') renderPatientList();
 
-            // 检查是否有新增的待发药患者
-            const newPendingCount = pendingPatients.filter(p => {
-                const state = parseInt(p.medication_state);
-                return state === 0 || state === 1;
-            }).length;
-
-            // 如果开关开启且有待发药患者，触发语音播报
-            // ✅ 只有数量"增加"时才播报（避免每 20 秒刷屏）
+            // 语音提醒逻辑（原逻辑保留）
+            const newPendingCount = pendingPatients.length;
             if (voiceAlertEnabled && newPendingCount > lastPendingCount) {
                 const added = newPendingCount - lastPendingCount;
-                setTimeout(() => {
-                    announcePendingPatients(added);
-                }, 500);
+                setTimeout(() => announcePendingPatients(added), 500);
             }
-
             lastPendingCount = newPendingCount;
         }
     } catch (error) {
-        console.error('加载待取药列表失败:', error);
+        console.error('加载待配药列表失败:', error);
     }
 }
 
 async function loadCompletedPatients() {
     try {
-        const response = await fetch(`${API_BASE}/api/queue/list?business_id=${business_id}&status=completed`);
+        const response = await fetch(`${API_BASE}/api/pharmacy/dispensing-queue`);
         if (response.ok) {
             const data = await response.json();
-            completedPatients = data.queues || [];
-            console.log('获取已取药列表成功:', data);
-            completedPatients = completedPatients.slice(0, 20);
+            completedPatients = (data.dispensed || []).slice(0, 50);  // medication_state=1
             updatePatientCount('completedCount', completedPatients.length);
-            if (currentTab === 'completed') {
-                renderPatientList();
-            }
+            if (currentTab === 'completed') renderPatientList();
         }
     } catch (error) {
-        console.error('加载已取药列表失败:', error);
+        console.error('加载已配药列表失败:', error);
     }
 }
 
@@ -265,7 +244,7 @@ function switchTab(tab) {
     // 更新标题
     const listTitle = document.getElementById('listTitle');
     if (listTitle) {
-        listTitle.textContent = tab === 'pending' ? '待取药患者' : '已取药患者';
+        listTitle.textContent = tab === 'pending' ? '待配药患者' : '已配药 · 等待发药窗口处理';
     }
 
     // 清除选中状态
@@ -339,6 +318,13 @@ function createPatientCard(patient, index) {
     const idCard = patient.patient_id || '身份证未知';
     const nameInitial = name.charAt(0);
     const stateInfo = getStateInfo(patient.medication_state);
+    // 摆药机状态
+    let consisBadge = `<span style="background:#FEE2E2;color:#EF4444;font-size:12px;padding:2px 6px;border-radius:4px;margin-left:8px;">未推送至摆药机</span>`;
+    if (patient.consis_status == 1) {
+        consisBadge = `<span style="background:#D1FAE5;color:#10B981;font-size:12px;padding:2px 6px;border-radius:4px;margin-left:8px;">已推摆药机</span>`;
+    } else if (patient.consis_status == 2) {
+        consisBadge = `<span style="background:#FEE2E2;color:#EF4444;font-size:12px;padding:2px 6px;border-radius:4px;margin-left:8px;">推送至摆药机失败</span>`;
+    }
 
     item.innerHTML = `
         <div class="patient-header" onclick="togglePatient('${patient.medication_state}', '${patient.queue_number}', '${patient.patient_id}', '${name.replace(/'/g, "\\'")}')">
@@ -362,6 +348,7 @@ function createPatientCard(patient, index) {
                     ${stateInfo.icon}
                     ${stateInfo.text}
                 </span>
+                ${consisBadge}
                 <div class="patient-time">${formatTime(patient.create_time)}</div>
                 <svg class="expand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                     <polyline points="6 9 12 15 18 9"/>
@@ -379,58 +366,23 @@ function createPatientCard(patient, index) {
 // 获取状态对应的文本、CSS类名和图标
 function getStateInfo(medicationState) {
     const state = parseInt(medicationState);
-    switch (state) {
-        case 0:
-            return {
-                text: '待发药',
-                className: 'waiting',
-                // 时钟 → 等待药师处理
-                icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                          <circle cx="12" cy="12" r="10"/>
-                          <polyline points="12 6 12 12 16 14"/>
-                       </svg>`
-            };
-        case 1:
-            return {
-                text: '药品收集中',
-                className: 'in-progress',
-                // 药瓶 / 配药中（比 loading 更符合业务）
-                icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                          <path d="M8 2h8l1 3H7z"/>
-                          <path d="M7 5v15a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2V5"/>
-                          <path d="M12 11v4"/>
-                          <path d="M10 13h4"/>
-                       </svg>`
-            };
-        case 2:
-            return {
-                text: '待患者领取',
-                className: 'completed',
-                // 双手递接 / 等待患者（不用对勾）
-                icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                          <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>
-                          <path d="M12 12v7"/>
-                          <path d="M7 8l5-5 5 5"/>
-                          <path d="M12 3v9"/>
-                       </svg>`
-            };
-        case 3:
-            return {
-                text: '患者已领取',
-                className: 'completed',
-                // 成功对勾（唯一终点状态）
-                icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                          <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
-                          <polyline points="22 4 12 14.01 9 11.01"/>
-                       </svg>`
-            };
-        default:
-            return {
-                text: '未知状态',
-                className: '',
-                icon: ''
-            };
+    if (state === 0) {
+        return {
+            text: '待配药', className: 'waiting',
+            icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>`
+        };
     }
+    if (state === 1) {
+        return {
+            text: '已配药 · 待发药窗口', className: 'in-progress',
+            icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M8 2h8l1 3H7z"/><path d="M7 5v15a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2V5"/></svg>`
+        };
+    }
+    return { text: '已发药', className: 'completed',
+        icon: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>` };
 }
 
 // ==================== 展开/收起患者药品详情 ====================
@@ -487,21 +439,14 @@ async function loadMedicines(medication_state, queueNumber, idCard, patientName)
 
     try {
         const response = await fetch(`${API_BASE}/api/patient/${idCard}/medicines`);
-        if (response.ok) {
-            const data = await response.json();
-            const medicines = data.medicines || [];
+        if (!response.ok) throw new Error('请求失败');
+        const data = await response.json();
 
-            // 生成 HTML
-            const html = renderMedicinesHTML(medication_state, patientName, medicines, queueNumber);
-            medicinesEl.innerHTML = html;
-
-            // 缓存 HTML 字符串（不再缓存数据数组）
-            medicinesCache.set(queueNumber, html);
-        } else {
-            throw new Error('请求失败');
-        }
+        const html = renderMedicinesHTML(medication_state, patientName, data, queueNumber);
+        medicinesEl.innerHTML = html;
+        medicinesCache.set(queueNumber, html);
     } catch (error) {
-        console.error('加载药品清单失败:', error);
+        console.error('加载处方清单失败:', error);
         medicinesEl.innerHTML = `
             <div class="no-medicines">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -510,153 +455,169 @@ async function loadMedicines(medication_state, queueNumber, idCard, patientName)
                     <line x1="9" y1="9" x2="15" y2="15"/>
                 </svg>
                 <span>加载失败，请重试</span>
-            </div>
-        `;
+            </div>`;
     }
 }
 
 // ==================== 渲染药品列表HTML ====================
-function renderMedicinesHTML(medication_state, patientName, medicines, queueNumber) {
-    if (!medicines || medicines.length === 0) {
+function renderMedicinesHTML(medication_state, patientName, data, queueNumber) {
+    const prescs = (data && data.prescriptions) || [];
+    const summary = (data && data.summary) || {};
+
+    if (prescs.length === 0) {
         return `
             <div class="no-medicines">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                     <path d="M10.5 20.5L3.5 13.5C2.1 12.1 2.1 9.9 3.5 8.5L8.5 3.5C9.9 2.1 12.1 2.1 13.5 3.5L20.5 10.5C21.9 11.9 21.9 14.1 20.5 15.5L15.5 20.5C14.1 21.9 11.9 21.9 10.5 20.5Z"/>
                     <line x1="8.5" y1="8.5" x2="15.5" y2="15.5"/>
                 </svg>
-                <span>该患者暂无药品记录</span>
-            </div>
-        `;
+                <span>该患者暂无处方记录</span>
+            </div>`;
     }
 
-    const paidCount = medicines.filter(m => m.status === 'paid' || m.payment_status === 'paid').length;
-    const unpaidCount = medicines.length - paidCount;
-
+    // ====== 汇总条 ======
     let html = `
-        <div class="medicine-stats">
-            <div class="stat-card paid">
-                <div class="stat-value">${paidCount}</div>
-                <div class="stat-label">已缴费</div>
+        <div class="presc-summary-bar">
+            <div class="summary-item">
+                <span class="summary-value">${summary.presc_count || prescs.length}</span>
+                <span class="summary-label">处方总数</span>
             </div>
-            <div class="stat-card unpaid">
-                <div class="stat-value">${unpaidCount}</div>
-                <div class="stat-label">未缴费</div>
+            <div class="summary-item">
+                <span class="summary-value">${summary.drug_count || 0}</span>
+                <span class="summary-label">药品总数</span>
             </div>
-            <div class="stat-card total">
-                <div class="stat-value">${medicines.length}</div>
-                <div class="stat-label">药品总数</div>
+            <div class="summary-item">
+                <span class="summary-value text-paid">¥${(summary.paid_amount || 0).toFixed(2)}</span>
+                <span class="summary-label">已缴费金额</span>
+            </div>
+            <div class="summary-item">
+                <span class="summary-value ${(summary.unpaid_amount || 0) > 0 ? 'text-unpaid' : 'text-muted'}">
+                    ¥${(summary.unpaid_amount || 0).toFixed(2)}
+                </span>
+                <span class="summary-label">未缴费金额</span>
             </div>
         </div>
-        <div class="medicine-list">
     `;
 
-    medicines.forEach((medicine, index) => {
-        const isPaid = medicine.zt === 1;
-        const statusClass = isPaid ? 'paid' : 'unpaid';
-        const statusText = isPaid ? '已缴费' : '未缴费';
+    // ====== 处方列表（全量展示，不区分是否缴费） ======
+    html += '<div class="presc-list">';
+    prescs.forEach((p, idx) => {
+        const isPaid = p.shoufeibz === 1;
+        const cardClass = isPaid ? 'paid' : 'unpaid';
+        const detailCount = (p.details || []).length;
 
-        const isTake = medicine.fayaobz === 1;
-        const statusClassT = isTake ? 'paid' : 'unpaid';
-        const statusTextT = isTake ? '已取药' : '未取药';
-
-        const medicineName = medicine.yizhumc || '药品';
-        const medicineDept = medicine.kaidanksmc || '';
-        const medicineDoctor = medicine.kaidanysxm || '';
-
-        html += `
-            <div class="medicine-item" style="animation-delay: ${index * 0.05}s;">
-                <div class="medicine-info">
-                    <div class="medicine-name">${medicineName}</div>
-                    <div class="medicine-spec">开药科室: ${medicineDept}</div>
-                    <div class="medicine-spec">开药医生: ${medicineDoctor}</div>
-                </div>
-
-                <div class="status-group">
-                    <span class="medicine-status ${statusClass}">${statusText}</span>
-                    <span class="medicine-status ${statusClassT}">${statusTextT}</span>
-                </div>
+        // 未缴费处方顶部的提醒条
+        const unpaidTip = isPaid ? '' : `
+            <div class="unpaid-tip">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16">
+                    <circle cx="12" cy="12" r="10"/>
+                    <line x1="12" y1="8" x2="12" y2="12"/>
+                    <line x1="12" y1="16" x2="12.01" y2="16"/>
+                </svg>
+                此处方未缴费，摆药机暂不摆药
             </div>
         `;
-    });
 
+        html += `
+            <div class="presc-card ${cardClass}" style="animation-delay:${idx * 0.05}s;">
+                ${unpaidTip}
+                <div class="presc-header">
+                    <div class="presc-title">
+                        <span class="presc-no">处方号 ${p.presc_no || '--'}</span>
+                        <span class="presc-tag ${cardClass}">${isPaid ? '已缴费' : '未缴费'}</span>
+                        ${p.charge_type ? `<span class="presc-tag-natural">${p.charge_type}</span>` : ''}
+                    </div>
+                    <div class="presc-meta">
+                        <span>🏠 ${p.dispensary_name || '--'}</span>
+                        <span>👨‍⚕️ ${p.dept_name || '--'} - ${p.doctor_name || '--'}</span>
+                        <span>🕐 ${(p.presc_date || '')}</span>
+                    </div>
+                    <div class="presc-amount">
+                        <span class="amount-value">¥ ${(p.costs || 0).toFixed(2)}</span>
+                        <span class="amount-label">${detailCount} 种药品</span>
+                    </div>
+                </div>
+                <div class="presc-details">
+        `;
+
+        // ====== 药品明细（全量展示，按明细 shoufeibz 决定单行样式） ======
+        (p.details || []).forEach(d => {
+            const dPaid = d.shoufeibz === 1;
+            const dClass = dPaid ? 'paid' : 'unpaid';
+            const usageArr = [
+                d.administration || '',
+                d.dosage ? `${d.dosage}${d.dosage_units || ''}` : '',
+                d.frequency || '',
+            ].filter(Boolean);
+
+            html += `
+                <div class="drug-row ${dClass}">
+                    <div class="drug-main">
+                        <div class="drug-name">${d.drug_name || '药品'}</div>
+                        <div class="drug-spec">${d.drug_spec || ''}</div>
+                    </div>
+                    <div class="drug-usage">${usageArr.join(' · ') || '—'}</div>
+                    <div class="drug-qty">× ${d.quantity || 0} ${d.unit || ''}</div>
+                    <div class="drug-cost">¥ ${(d.costs || 0).toFixed(2)}</div>
+                    <span class="drug-tag ${dClass}">${dPaid ? '已缴' : '待缴'}</span>
+                </div>
+            `;
+        });
+
+        html += `</div></div>`;
+    });
     html += '</div>';
 
-    console.log("打印状态:", medication_state)
-
-    // 仅在待取药tab显示确认取药按钮
+    // ====== 底部操作按钮（保持原逻辑） ======
     if (currentTab === 'pending') {
         const stateNum = parseInt(medication_state);
-        let btnClass, btnText, disabled, onClick;
-
-
         if (stateNum === 0) {
-            btnClass = 'completed-btn';
-            btnText = '待发药';
-            disabled = true;
-            onClick = '';
-        } else if (stateNum === 1) {
-            btnClass = 'complete-btn';
-            btnText = '药品收集完成';
-            disabled = false;
-            onClick = `completePickup('${queueNumber}', 2)`;
-        } else if (stateNum === 2) {
-            btnClass = 'complete-btn';
-            btnText = '患者完成取药';
-            disabled = false;
-            onClick = `completePickup('${queueNumber}', 3)`;
+            html += `
+                <div class="action-buttons">
+                    <button class="complete-btn" onclick="completeDispensing('${queueNumber}')">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
+                            <polyline points="22 4 12 14.01 9 11.01"/>
+                        </svg>
+                        配药完成
+                    </button>
+                </div>`;
         } else {
-             btnClass = 'completed-btn';
-            btnText = '患者已取药';
-            disabled = true;
-            onClick = '';
+            html += `
+                <div class="action-buttons">
+                    <button class="completed-btn" disabled>
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <circle cx="12" cy="12" r="10"/>
+                            <polyline points="12 6 12 12 16 14"/>
+                        </svg>
+                        已配药 · 等待发药窗口
+                    </button>
+                </div>`;
         }
-
-        html += `
-            <div class="action-buttons">
-                <button class="${btnClass}" onclick="${onClick}" ${disabled ? 'disabled' : ''}>
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/>
-                        <polyline points="22 4 12 14.01 9 11.01"/>
-                    </svg>
-                    ${btnText}
-                </button>
-            </div>
-        `;
     }
+
     return html;
 }
 
 // ==================== 取药完成 ====================
-async function completePickup(queueNumber, status) {
-    if (!queueNumber) {
-        showToast('请先选择患者', 'error');
-        return;
-    }
-
+async function completeDispensing(queueNumber) {
+    if (!queueNumber) { showToast('请先选择患者', 'error'); return; }
     try {
-        const response = await fetch(`${API_BASE}/api/medicine/complete`, {
+        const response = await fetch(`${API_BASE}/api/pharmacy/dispensing-complete`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                queue_number: queueNumber,
-                window_id: 0,
-                status: status
-            })
+            body: JSON.stringify({ queue_number: queueNumber, window_id: 0, status: 1 })
         });
-
-        if (response.ok) {
-            showToast('成功🏅！', 'success');
-
-            // 清除缓存
+        const result = await response.json();
+        if (result.success) {
+            showToast('配药完成 🎉', 'success');
             medicinesCache.delete(queueNumber);
-
-            // 重新加载数据
             await loadAllData();
         } else {
-            throw new Error('请求失败');
+            showToast(result.detail || '操作失败', 'error');
         }
     } catch (error) {
-        console.error('完成取药失败:', error);
+        console.error('配药完成失败:', error);
         showToast('操作失败，请重试', 'error');
     }
 }

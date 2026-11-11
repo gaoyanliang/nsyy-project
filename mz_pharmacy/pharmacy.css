@@ -11,13 +11,13 @@
 }
 
 :root {
-    /* 主色调 - 药品主题色（绿色系） */
-    --primary: #10B981;
-    --primary-light: #34D399;
-    --primary-dark: #059669;
-    --primary-bg: #ECFDF5;
+    /* ===== 主色调 - 蓝色系（与发药窗口 doctor.css 统一） ===== */
+    --primary: #3B82F6;
+    --primary-light: #60A5FA;
+    --primary-dark: #2563EB;
+    --primary-bg: #EFF6FF;
 
-    /* 辅助色 */
+    /* ===== 辅助 / 语义色（保持不变，用于"已缴费/已完成/等待"等状态） ===== */
     --success: #10B981;
     --success-bg: #D1FAE5;
     --warning: #F59E0B;
@@ -27,7 +27,7 @@
     --completed: #64748B;
     --completed-bg: #F1F5F9;
 
-    /* 中性色 */
+    /* ===== 中性色（保持不变） ===== */
     --bg-page: #F8FAFC;
     --bg-card: #FFFFFF;
     --border: #E2E8F0;
@@ -36,13 +36,13 @@
     --text-secondary: #64748B;
     --text-muted: #94A3B8;
 
-    /* 阴影 */
+    /* ===== 阴影（保持不变） ===== */
     --shadow-sm: 0 1px 2px rgba(0,0,0,0.04);
     --shadow-md: 0 4px 6px -1px rgba(0,0,0,0.07), 0 2px 4px -2px rgba(0,0,0,0.05);
     --shadow-lg: 0 10px 15px -3px rgba(0,0,0,0.08), 0 4px 6px -4px rgba(0,0,0,0.05);
     --shadow-xl: 0 20px 25px -5px rgba(0,0,0,0.1), 0 8px 10px -6px rgba(0,0,0,0.05);
 
-    /* 圆角 */
+    /* ===== 圆角（保持不变） ===== */
     --radius-sm: 8px;
     --radius-md: 12px;
     --radius-lg: 16px;
@@ -977,4 +977,272 @@ input:checked + .slider:before {
     opacity: 1;
     color: var(--primary);
     transform: scale(1.15);
+}
+
+/* =================================================================
+   发药页面 - 全量药品展示（缴费高亮 / 未缴费灰化）
+   ================================================================= */
+
+/* ============ 汇总条 ============ */
+.presc-summary-bar {
+    display: flex;
+    background: var(--bg-page);
+    border-radius: var(--radius-md);
+    padding: 14px 20px;
+    margin: 16px 0;
+    gap: 32px;
+    flex-wrap: wrap;
+}
+.summary-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    min-width: 70px;
+}
+.summary-value {
+    font-size: 1.5rem;
+    font-weight: 700;
+    color: var(--text-primary);
+    line-height: 1.2;
+}
+.summary-label {
+    font-size: 0.8rem;
+    color: var(--text-muted);
+    margin-top: 2px;
+}
+.summary-value.text-paid   { color: #10B981; }
+.summary-value.text-unpaid { color: #EF4444; }
+.summary-value.text-muted  { color: #94A3B8; }
+
+/* ============ 处方卡片 ============ */
+.presc-list {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    margin-bottom: 16px;
+}
+.presc-card {
+    background: #fff;
+    border: 1px solid var(--border-light);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    animation: fadeIn 0.3s ease-out both;
+    transition: box-shadow 0.2s, border-color 0.2s;
+}
+.presc-card.paid {
+    border-left: 4px solid #10B981;
+}
+.presc-card.paid:hover {
+    box-shadow: 0 2px 8px rgba(16, 185, 129, 0.12);
+}
+.presc-card.unpaid {
+    border-left: 4px solid #CBD5E1;
+    background: #F8FAFC;
+    opacity: 0.85;
+}
+.presc-card.unpaid:hover {
+    opacity: 1;
+}
+
+/* 未缴费顶部提示条 */
+.unpaid-tip {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: #FEF3C7;
+    color: #B45309;
+    font-size: 0.82rem;
+    padding: 8px 16px;
+    border-bottom: 1px dashed #FCD34D;
+}
+.unpaid-tip svg { flex-shrink: 0; }
+
+/* 处方头部 */
+.presc-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 12px 16px;
+    background: #F8FAFC;
+    border-bottom: 1px solid var(--border-light);
+    gap: 12px;
+    flex-wrap: wrap;
+}
+.presc-card.paid .presc-header {
+    background: linear-gradient(90deg, #ECFDF5 0%, #F8FAFC 100%);
+}
+.presc-card.unpaid .presc-header {
+    background: #F1F5F9;
+}
+.presc-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1;
+    min-width: 0;
+}
+.presc-no {
+    font-weight: 600;
+    color: var(--text-primary);
+    font-size: 0.95rem;
+}
+.presc-card.unpaid .presc-no {
+    color: #94A3B8;
+}
+.presc-tag {
+    font-size: 0.75rem;
+    padding: 2px 8px;
+    border-radius: 10px;
+    font-weight: 600;
+}
+.presc-tag.paid   { background: #D1FAE5; color: #10B981; }
+.presc-tag.unpaid { background: #E2E8F0; color: #64748B; }
+.presc-tag-natural {
+    font-size: 0.75rem;
+    padding: 2px 8px;
+    border-radius: 10px;
+    background: var(--border-light);
+    color: var(--text-secondary);
+}
+.presc-meta {
+    display: flex;
+    gap: 16px;
+    font-size: 0.82rem;
+    color: var(--text-secondary);
+    flex-wrap: wrap;
+}
+.presc-card.unpaid .presc-meta {
+    color: #94A3B8;
+}
+.presc-amount {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    min-width: 90px;
+}
+.amount-value {
+    font-size: 1.1rem;
+    font-weight: 700;
+    color: #059669;
+}
+.presc-card.unpaid .amount-value {
+    color: #94A3B8;
+    font-weight: 600;
+}
+.amount-label {
+    font-size: 0.75rem;
+    color: var(--text-muted);
+}
+
+/* ============ 药品明细行 ============ */
+.presc-details {
+    display: flex;
+    flex-direction: column;
+}
+.drug-row {
+    display: grid;
+    grid-template-columns: 2fr 1.5fr 100px 100px 60px;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 16px;
+    border-top: 1px solid var(--border-light);
+    font-size: 0.9rem;
+    transition: background 0.15s;
+}
+.drug-row:first-child { border-top: none; }
+
+/* ★ 已缴费：高亮 */
+.drug-row.paid {
+    background: #fff;
+}
+.drug-row.paid:hover {
+    background: #F0FDF4;
+}
+.drug-row.paid .drug-name {
+    color: var(--text-primary);
+    font-weight: 600;
+}
+.drug-row.paid .drug-cost {
+    color: #059669;
+    font-weight: 600;
+}
+.drug-row.paid .drug-qty {
+    color: var(--text-primary);
+    font-weight: 600;
+}
+
+/* ★ 未缴费：灰化 */
+.drug-row.unpaid {
+    background: #F8FAFC;
+}
+.drug-row.unpaid:hover {
+    background: #F1F5F9;
+}
+.drug-row.unpaid .drug-name {
+    color: #94A3B8;
+    font-weight: 500;
+}
+.drug-row.unpaid .drug-spec,
+.drug-row.unpaid .drug-usage {
+    color: #CBD5E1;
+}
+.drug-row.unpaid .drug-qty,
+.drug-row.unpaid .drug-cost {
+    color: #94A3B8;
+    font-weight: 500;
+}
+
+/* 公共列样式 */
+.drug-main { min-width: 0; }
+.drug-name {
+    font-size: 0.95rem;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.drug-spec {
+    font-size: 0.8rem;
+    color: var(--text-muted);
+    margin-top: 2px;
+}
+.drug-usage {
+    font-size: 0.82rem;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.drug-qty  { text-align: center; }
+.drug-cost { text-align: right; font-variant-numeric: tabular-nums; }
+
+/* 药品状态标签 */
+.drug-tag {
+    font-size: 0.72rem;
+    padding: 3px 8px;
+    border-radius: 8px;
+    text-align: center;
+    font-weight: 600;
+    white-space: nowrap;
+}
+.drug-tag.paid   { background: #D1FAE5; color: #10B981; }
+.drug-tag.unpaid { background: #E2E8F0; color: #64748B; }
+
+/* ============ 小屏适配 ============ */
+@media (max-width: 768px) {
+    .presc-summary-bar {
+        gap: 16px;
+        padding: 12px;
+    }
+    .summary-value { font-size: 1.2rem; }
+
+    .drug-row {
+        grid-template-columns: 1fr auto;
+        row-gap: 4px;
+        padding: 10px 12px;
+    }
+    .drug-main  { grid-column: 1 / -1; }
+    .drug-usage { grid-column: 1 / -1; }
+    .drug-qty   { text-align: left; grid-column: 1; }
+    .drug-cost  { text-align: right; grid-column: 2; }
+    .drug-tag   { grid-column: 2; justify-self: end; }
 }

@@ -485,6 +485,69 @@ class DatabaseManager:
             cursor.close()
             conn.close()
 
+    """保存/更新 摆药机推送结果"""
+
+    def update_consis_status(self, queue_number: str, status: int, msg: str = '',
+                             dispensary: str = None, window: str = None) -> bool:
+        """
+        更新摆药机推送状态
+        :param queue_number: 排队号
+        :param status: 状态 (1=成功, 2=失败)
+        :param msg: 提示信息
+        :param dispensary: 药房代码
+        :param window: 窗口号
+        """
+        conn = self.get_connection()
+        try:
+            cursor = conn.cursor()
+            date_str = datetime.now().strftime("%Y%m%d")
+
+            # 如果传了窗口号，拼接成 "药房:窗口;" 的格式（支持多药房）
+            window_info = f"{dispensary}:{window};" if dispensary and window else None
+
+            if window_info:
+                # 追加窗口号（适用于一单多药房的情况）
+                sql = """
+                    UPDATE hqs_queue_records 
+                    SET consis_status = %s, 
+                        consis_window = CONCAT(IFNULL(consis_window, ''), %s),
+                        consis_msg = %s,
+                        consis_push_time = NOW()
+                    WHERE queue_number = %s AND queue_date = %s
+                """
+                cursor.execute(sql, (status, window_info, msg, queue_number, date_str))
+            else:
+                # 仅更新状态和信息
+                sql = """
+                    UPDATE hqs_queue_records 
+                    SET consis_status = %s, 
+                        consis_msg = %s,
+                        consis_push_time = NOW()
+                    WHERE queue_number = %s AND queue_date = %s
+                """
+                cursor.execute(sql, (status, msg, queue_number, date_str))
+
+            conn.commit()
+            return cursor.rowcount > 0
+        except Exception as e:
+            logger.error(f"更新摆药机状态失败: {e}")
+            conn.rollback()
+            return False
+        finally:
+            cursor.close()
+            conn.close()
+
+    # 兼容你之前代码里的调用名
+    def save_consis_window(self, queue_number: str, dispensary: str, window: str) -> bool:
+        """专门用于记录成功的窗口号"""
+        return self.update_consis_status(
+            queue_number=queue_number,
+            status=1,
+            msg="推送成功",
+            dispensary=dispensary,
+            window=window
+        )
+
     """获取下一个等待号 """
     def get_next_queue(self, business_type: str, business_sort) -> Optional[Dict]:
         conn = self.get_connection()
@@ -774,6 +837,248 @@ class DatabaseManager:
         finally:
             cursor.close()
             conn.close()
+
+    # ====================== 配药 / 发药业务 ======================
+
+    """配药页面：返回 待配药(0) 与 已配药待发药(1) 两组"""
+    def get_dispensing_queue(self) -> Dict:
+        conn = self.get_connection()
+        try:
+            cursor = conn.cursor(dictionary=True, buffered=True)
+            date_str = datetime.now().strftime("%Y%m%d")
+
+            cursor.execute("""SELECT * FROM hqs_queue_records
+                WHERE business_id = '1' AND queue_date = %s
+                  AND status = 'waiting' AND medication_state = 0
+                ORDER BY create_time ASC""", (date_str,))
+            to_dispense = cursor.fetchall()
+
+            cursor.execute("""SELECT * FROM hqs_queue_records
+                WHERE business_id = '1' AND queue_date = %s
+                  AND medication_state = 1
+                  AND status IN ('waiting', 'calling', 'skipped')
+                ORDER BY medication_time ASC""", (date_str,))
+            dispensed = cursor.fetchall()
+
+            return {'to_dispense': to_dispense, 'dispensed': dispensed}
+        finally:
+            cursor.close()
+            conn.close()
+
+    def complete_dispensing(self, queue_number: str) -> bool:
+        """配药完成：medication_state 0 → 1"""
+        conn = self.get_connection()
+        try:
+            cursor = conn.cursor(dictionary=True, buffered=True)
+            date_str = datetime.now().strftime("%Y%m%d")
+            cursor.execute("""UPDATE hqs_queue_records
+                SET medication_state = 1, medication_time = NOW()
+                WHERE queue_number = %s AND queue_date = %s
+                  AND business_id = '1' AND medication_state = 0 AND status = 'waiting'""",
+                (queue_number, date_str))
+            conn.commit()
+            return cursor.rowcount > 0
+        finally:
+            cursor.close()
+            conn.close()
+
+    def get_dispense_ready_list(self) -> List[Dict]:
+        """发药窗口：待发药列表（medication_state=1, status=waiting）"""
+        conn = self.get_connection()
+        try:
+            cursor = conn.cursor(dictionary=True, buffered=True)
+            date_str = datetime.now().strftime("%Y%m%d")
+            cursor.execute("""SELECT * FROM hqs_queue_records
+                WHERE business_id = '1' AND queue_date = %s
+                  AND status = 'waiting' AND medication_state = 1
+                ORDER BY medication_time ASC, create_time ASC""", (date_str,))
+            return cursor.fetchall()
+        finally:
+            cursor.close()
+            conn.close()
+
+    def get_dispense_calling_list(self, window_id: int) -> List[Dict]:
+        """发药窗口：当前叫号中患者"""
+        conn = self.get_connection()
+        try:
+            cursor = conn.cursor(dictionary=True, buffered=True)
+            date_str = datetime.now().strftime("%Y%m%d")
+            cursor.execute("""SELECT * FROM hqs_queue_records
+                WHERE business_id = '1' AND queue_date = %s
+                  AND status = 'calling' AND window_id = %s
+                ORDER BY call_time ASC""", (date_str, window_id))
+            return cursor.fetchall()
+        finally:
+            cursor.close()
+            conn.close()
+
+    def get_dispense_completed_list(self) -> List[Dict]:
+        """发药窗口：今日已发药（medication_state>=2 兼容旧数据）"""
+        conn = self.get_connection()
+        try:
+            cursor = conn.cursor(dictionary=True, buffered=True)
+            date_str = datetime.now().strftime("%Y%m%d")
+            cursor.execute("""SELECT * FROM hqs_queue_records
+                WHERE business_id = '1' AND queue_date = %s
+                  AND status = 'completed' AND medication_state >= 2
+                ORDER BY complete_time DESC""", (date_str,))
+            return cursor.fetchall()
+        finally:
+            cursor.close()
+            conn.close()
+
+    def get_dispense_skipped_list(self, window_id: int = None) -> List[Dict]:
+        """发药窗口：今日过号（medication_state 仍为 1，可重新激活）"""
+        conn = self.get_connection()
+        try:
+            cursor = conn.cursor(dictionary=True, buffered=True)
+            date_str = datetime.now().strftime("%Y%m%d")
+            if window_id:
+                cursor.execute("""SELECT * FROM hqs_queue_records
+                    WHERE business_id = '1' AND queue_date = %s
+                      AND status = 'skipped' AND medication_state = 1 AND window_id = %s
+                    ORDER BY skip_time DESC""", (date_str, window_id))
+            else:
+                cursor.execute("""SELECT * FROM hqs_queue_records
+                    WHERE business_id = '1' AND queue_date = %s
+                      AND status = 'skipped' AND medication_state = 1
+                    ORDER BY skip_time DESC""", (date_str,))
+            return cursor.fetchall()
+        finally:
+            cursor.close()
+            conn.close()
+
+    def call_dispense_queue(self, queue_number: str, window_id: int, window_name: str) -> Optional[Dict]:
+        """发药窗口：呼叫指定患者（乐观锁，跨窗口共享池）"""
+        conn = self.get_connection()
+        try:
+            cursor = conn.cursor(dictionary=True, buffered=True)
+            conn.start_transaction()
+            date_str = datetime.now().strftime("%Y%m%d")
+
+            cursor.execute("""UPDATE hqs_queue_records
+                SET status = 'calling', window_id = %s, window_name = %s, call_time = NOW()
+                WHERE queue_number = %s AND queue_date = %s
+                  AND status = 'waiting' AND medication_state = 1 AND business_id = '1'""",
+                (window_id, window_name, queue_number, date_str))
+
+            if cursor.rowcount == 0:
+                conn.rollback()
+                return None
+
+            cursor.execute("""SELECT * FROM hqs_queue_records
+                WHERE queue_number = %s AND queue_date = %s AND status = 'calling'""",
+                (queue_number, date_str))
+            queue = cursor.fetchone()
+
+            cursor.execute("""UPDATE hqs_windows
+                SET current_queue_number = %s, last_call_time = NOW() WHERE id = %s""",
+                (queue_number, window_id))
+            conn.commit()
+
+            if self.redis_client:
+                try:
+                    self.redis_client.publish('queue_update', json.dumps({
+                        'action': 'dispense_call',
+                        'queue_number': queue_number,
+                        'window_id': window_id,
+                        'window_name': window_name,
+                    }))
+                except Exception:
+                    pass
+            return queue
+        except Exception as e:
+            conn.rollback()
+            logger.error(f"发药呼叫失败: {e}")
+            return None
+        finally:
+            cursor.close()
+            conn.close()
+
+    def complete_dispense_queue(self, queue_number: str) -> bool:
+        """发药完成：status=calling → completed，medication_state 1 → 2"""
+        conn = self.get_connection()
+        try:
+            cursor = conn.cursor(dictionary=True, buffered=True)
+            conn.start_transaction()
+            date_str = datetime.now().strftime("%Y%m%d")
+
+            cursor.execute("""SELECT create_time, business_id FROM hqs_queue_records
+                WHERE queue_number = %s AND queue_date = %s AND status = 'calling'""",
+                (queue_number, date_str))
+            record = cursor.fetchone()
+            if not record:
+                conn.rollback()
+                return False
+
+            cursor.execute("""UPDATE hqs_queue_records
+                SET status = 'completed', medication_state = 2, complete_time = NOW()
+                WHERE queue_number = %s AND queue_date = %s""",
+                (queue_number, date_str))
+            conn.commit()
+
+            if self.redis_client:
+                try:
+                    wait_seconds = int((datetime.now() - record['create_time']).total_seconds())
+                    self.redis_client.incr(f"completed_count:1:{date_str}")
+                    self.redis_client.incrby(f"total_wait_time:1:{date_str}", wait_seconds)
+                    self.redis_client.incr(f"completed_count:all:{date_str}")
+                    self.redis_client.incrby(f"total_wait_time:all:{date_str}", wait_seconds)
+                    self.redis_client.publish('queue_update', json.dumps({
+                        'action': 'dispense_complete', 'queue_number': queue_number
+                    }))
+                except Exception as e:
+                    logger.warning(f"Redis 更新失败: {e}")
+            return True
+        except Exception as e:
+            conn.rollback()
+            logger.error(f"完成发药失败: {e}")
+            return False
+        finally:
+            cursor.close()
+            conn.close()
+
+    def wake_up_dispense(self, patient_id: str, queue_number: str) -> bool:
+        """发药窗口：重新激活过号患者（保留原号，排到队首）"""
+        conn = self.get_connection()
+        try:
+            cursor = conn.cursor(dictionary=True, buffered=True)
+            conn.start_transaction()
+            date_str = datetime.now().strftime("%Y%m%d")
+
+            cursor.execute("""SELECT id FROM hqs_queue_records
+                WHERE patient_id = %s AND queue_number = %s AND queue_date = %s
+                  AND business_id = '1' AND status = 'skipped' AND medication_state = 1""",
+                (patient_id, queue_number, date_str))
+            record = cursor.fetchone()
+            if not record:
+                conn.rollback()
+                return False
+
+            cursor.execute("""UPDATE hqs_queue_records
+                SET status = 'waiting', priority = 1,
+                    skip_time = NULL, skip_reason = NULL,
+                    window_id = NULL, window_name = NULL, call_time = NULL
+                WHERE id = %s""", (record['id'],))
+            conn.commit()
+
+            if self.redis_client:
+                try:
+                    self.redis_client.publish('queue_update', json.dumps({
+                        'action': 'dispense_wakeup', 'queue_number': queue_number
+                    }))
+                except Exception:
+                    pass
+            return True
+        except Exception as e:
+            conn.rollback()
+            logger.error(f"发药窗口唤醒失败: {e}")
+            return False
+        finally:
+            cursor.close()
+            conn.close()
+
+
 
     """跳过处理"""
     def skip_queue(self, queue_number: str, reason: str = "过号") -> bool:

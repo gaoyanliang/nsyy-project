@@ -503,6 +503,14 @@ function handleWebSocketMessage(data) {
         case 'tts_call':
             console.log('语音叫号:', messageData);
 //            showToast('socket 语音叫号');
+
+            // ✅ 关键修复：收到语音播报时，立刻更新大屏中间的号码和名字
+            if (messageData && messageData.queue_number) {
+                cachedCurrentCalls = [messageData];
+                updateCurrentCallsDisplay([messageData]);
+                animateCall();
+            }
+
             speakWithNative(messageData.queue_number, messageData.patient_name || '--');
             break;
         default:

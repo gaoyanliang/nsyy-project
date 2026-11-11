@@ -1,4 +1,5 @@
 import time
+from typing import Dict, List
 
 import redis
 import requests
@@ -13,6 +14,8 @@ import websockets
 from gylmodules import global_config, global_tools
 from gylmodules.utils.db_utils_new import DbUtil
 from outpatient_queue import ai_tool
+from outpatient_queue.consis_integration import query_prescriptions, query_prescription_details, \
+    push_patient_prescriptions
 from outpatient_queue.database import DatabaseManager
 from outpatient_queue.models import *
 from outpatient_queue.websocket_manager import manager
@@ -82,6 +85,52 @@ async def take_number(request: TakeNumberRequest):
             request.patient_id, request.patient_name, request.business_id, business_type, business_name
         )
 
+        # ============== 门诊取药：推送给摆药机 ==============
+        consis_status = 'none'   # none/empty/success/fail
+        consis_msg = ''
+        consis_result = None
+        if success and request.business_id == '1':
+            try:
+                # 1) 查询处方数据
+                prescriptions = query_prescriptions(request.patient_id)
+                details = query_prescription_details(request.patient_id)
+
+                if prescriptions and details:
+                    # 2) 按药房分组推送
+                    consis_result = push_patient_prescriptions(prescriptions, details)
+
+                    if consis_result.get('success'):
+                        results = consis_result.get('results', [])
+                        if not results or all(r.get('skipped') for r in results):
+                            consis_status = 'empty'
+                            consis_msg = '处方未缴费或非门诊药房，暂未推送摆药机'
+                            db_manager.update_consis_status(queue_number, 0, consis_msg)
+                        else:
+                            windows = [str(r.get('window')) for r in results if r.get('window')]
+                            consis_status = 'success'
+                            consis_msg = '处方已成功推送摆药机, 请等待叫号取号'
+
+                            # 记录所有成功的窗口号
+                            for r in results:
+                                if r.get('success') and r.get('window'):
+                                    db_manager.update_consis_status(
+                                        queue_number, 1, consis_msg, r['dispensary'], r['window']
+                                    )
+                    else:
+                        consis_status = 'fail'
+                        consis_msg = '摆药机推送失败，请转人工窗口处理'
+                        db_manager.update_consis_status(queue_number, 2, consis_msg)
+                else:
+                    consis_status = 'empty'
+                    consis_msg = '未查询到今日处方'
+                    db_manager.update_consis_status(queue_number, 0, consis_msg)
+            except Exception as e:
+                logger.error(f"取号 {queue_number} 推送摆药机异常: {e}")
+                consis_status = 'fail'
+                consis_msg = '摆药机连接异常，请转人工窗口'
+                db_manager.update_consis_status(queue_number, 2, consis_msg)
+            # ==================================================
+
         if success:
             # 广播更新
             await manager.broadcast_all({
@@ -97,6 +146,7 @@ async def take_number(request: TakeNumberRequest):
                 }
             })
 
+            # 返回数据
             return {
                 'success': True,
                 'queue_number': queue_number,
@@ -104,6 +154,8 @@ async def take_number(request: TakeNumberRequest):
                 'business_type': business_type,
                 'business_name': business_name,
                 'waiting_count': db_manager.get_waiting_count(request.business_id),
+                'consis_status': consis_status,  # ★ 新增
+                'consis_msg': consis_msg,  # ★ 新增
             }
         else:
             raise HTTPException(status_code=500, detail="取号失败")
@@ -111,27 +163,6 @@ async def take_number(request: TakeNumberRequest):
     except Exception as e:
         logger.error(f"取号失败: {e}")
         raise HTTPException(status_code=500, detail=str(e))
-
-
-"""获取患者药品信息"""
-@mz_router.get("/api/patient/{patient_id}/medicines")
-async def get_patient_medicines(patient_id: str):
-    sql = f"""
-          select zj.bingrenid,zj.xingming name,zj.jiuzhenid,my.yizhumc,my.kaidanrq, my.kaidanksmc, my.kaidanysxm, 
-round( coalesce(mf.jiesuanje*coalesce(mf.chufangts,1),gy.danjia*coalesce(mc.chufangts,1)*my.shuliang), 4) as price,
-        my.chufangid ,
-        case when mf.feiyongid is null then 0 else 1 end as zt, my.fayaobz 
-        from df_lc_menzhen.zj_jiuzhenxx zj
-        join df_lc_menzhen.mz_yizhu my on zj.jiuzhenid = my.jiuzhenid and my.yizhulx in ('11','12','13')
-        join df_lc_menzhen.mz_chufang mc on my.chufangid = mc.chufangid
-        left join df_bingrenzsy.gy_bingrenxx gb on zj.bingrenid = gb.bingrenid
-        left join df_jj_menzhen.mz_feiyong2 mf on my.yizhuid=mf.yizhubh 
-        left join df_yaokufang.gy_yaopinjg gy on my.jiageid = gy.jiageid and gy.chandijglx ='DANJIA1' and gy.zuofeibz=0
-        where zj.jiuzhenrq::date=current_date and gb.shenfenzh = '{patient_id}'
-            """
-
-    medicines = db_manager.pg_query(sql)
-    return {'medicines': medicines}
 
 
 """根据身份证号查询患者信息"""
@@ -692,16 +723,6 @@ async def websocket_window(websocket: WebSocket, window_id: int):
         # 获取窗口信息
         window_info = db_manager.get_window_info(window_id)
 
-        # 转换datetime
-        if current_calls:
-            for item in current_calls:
-                if item.get('call_time'):
-                    item['call_time'] = item['call_time'].strftime("%Y-%m-%d %H:%M:%S") if isinstance(
-                        item['call_time'], datetime) else item['call_time']
-                if item.get('create_time'):
-                    item['create_time'] = item['create_time'].strftime("%Y-%m-%d %H:%M:%S") if isinstance(
-                        item['create_time'], datetime) else item['create_time']
-
         # ✅ 安全取第一条
         first_call = current_calls[0] if current_calls else None
         # 发送初始化数据
@@ -715,7 +736,8 @@ async def websocket_window(websocket: WebSocket, window_id: int):
             }
         }
 
-        await websocket.send_json(init_data)
+        # ✅ 核心修复：使用 DateTimeEncoder 统一序列化，杜绝 datetime 报错
+        await websocket.send_text(json.dumps(init_data, cls=DateTimeEncoder))
 
         if first_call:
             logger.debug(f"窗口 {window_id} 恢复当前叫号: {first_call['queue_number']}")
@@ -729,26 +751,18 @@ async def websocket_window(websocket: WebSocket, window_id: int):
                 await websocket.send_text('pong')
             elif data == 'get_status':
                 # 客户端请求当前窗口状态
-                current_calls = db_manager.get_current_window_calls(window_id)
-                if current_calls:
-                    for call in current_calls:
-                        if call.get('call_time'):
-                            call['call_time'] = call['call_time'].strftime(
-                                "%Y-%m-%d %H:%M:%S") if isinstance(call['call_time'], datetime) else call[
-                                'call_time']
-                            call['create_time'] = call['create_time'].strftime(
-                                "%Y-%m-%d %H:%M:%S") if isinstance(call['create_time'], datetime) else call[
-                                'call_time']
+                calls = db_manager.get_current_window_calls(window_id) or []
+                first = calls[0] if calls else None
 
-                first_call = current_calls[0] if current_calls else None
-                await websocket.send_json({
+                status_data = {
                     'type': 'status',
                     'data': {
-                        'current_call': first_call,
-                        'current_calls': current_calls,
-
+                        'current_call': first,
+                        'current_calls': calls,
                     }
-                })
+                }
+                # ✅ 同样使用 DateTimeEncoder
+                await websocket.send_text(json.dumps(status_data, cls=DateTimeEncoder))
             else:
                 # 尝试解析JSON消息
                 try:
@@ -757,19 +771,16 @@ async def websocket_window(websocket: WebSocket, window_id: int):
                         business_id = msg.get('business_id')
                         if business_id:
                             queues = db_manager.get_queue_list([str(business_id)], 'waiting')
-                            for queue in queues:
-                                if 'create_time' in queue and queue['create_time']:
-                                    queue['create_time'] = queue['create_time'].strftime(
-                                        "%Y-%m-%d %H:%M:%S") if isinstance(queue['create_time'], datetime) else queue[
-                                        'create_time']
-                            await websocket.send_json({
+
+                            # ✅ 统一序列化
+                            await websocket.send_text(json.dumps({
                                 'type': 'queue_list',
                                 'data': {
                                     'business_id': business_id,
                                     'business_type': BUSINESS_TYPES[business_id]['type'],
                                     'queues': queues
                                 }
-                            })
+                            }, cls=DateTimeEncoder))
                 except json.JSONDecodeError:
                     pass
 
@@ -804,6 +815,313 @@ async def websocket_pharmacy(websocket: WebSocket):
     except Exception as e:
         logger.warning(f"取药WebSocket错误: {e}")
         manager.disconnect_pharmacy(websocket)
+
+
+
+
+# ==================================================================================
+# ============================ 配药 & 发药业务接口 ===============================
+# ==================================================================================
+
+
+def _f(v):
+    """Decimal/None → float，避免 FastAPI 序列化报错"""
+    if v is None:
+        return 0.0
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return 0.0
+
+"""获取患者药品信息"""
+@mz_router.get("/api/patient/{patient_id}/medicines")
+async def get_patient_medicines(patient_id: str):
+    # 查询处方主表sql
+    sql_presc = f"""
+    with hz_ori as (select chufangid, yizhubh, case when exists
+           (select 1 from df_jj_menzhen.mz_feiyong2 mf where z.yizhubh=mf.yizhubh
+            group by mf.yizhubh having sum(mf.jiesuanje*coalesce(mf.chufangts,1))>0 )
+           then 1 else 0 end as shoufeibz from(
+    select distinct chufangid,yizhubh from(
+    select mc.chufangid, my.yizhubh, sum(my.shuliang) from df_lc_menzhen.mz_chufang mc
+        join df_lc_menzhen.zj_jiuzhenxx zj on mc.jiuzhenid =zj.jiuzhenid and  zj.xingming not like '%测试%'
+        join df_bingrenzsy.gy_bingrenxx gb on zj.bingrenid=gb.bingrenid 
+        and  (gb.shenfenzh='{patient_id}' or zj.jiuzhenkh='{patient_id}' or gb.yibaokh='{patient_id}')
+        join df_lc_menzhen.mz_yizhu my on mc.chufangid=my.chufangid
+        where (	(mc.fayaobz=0 and mc.shoufeibz <>0)  or 
+    	 	(mc.fayaobz=0 and mc.shoufeibz = 0 and current_timestamp - mc.kaidanrq <=interval '3 day')) 
+        group by mc.chufangid,my.yizhubh having sum(my.shuliang)>0 )v )z ), hz as
+    (select distinct mc.jiuzhenkh, gb.bingrenid, gb.shenfenzh, gb.yibaokh, gb.chushengrq, gb.xingbiemc,
+        mc.chufangid,z.shoufeibz from df_lc_menzhen.mz_chufang mc
+        join hz_ori z on mc.chufangid =z.chufangid
+        join df_bingrenzsy.gy_bingrenxx gb on mc.bingrenid=gb.bingrenid 
+    	and  (gb.shenfenzh='{patient_id}' or mc.jiuzhenkh='{patient_id}' or gb.yibaokh='{patient_id}') ),
+    fy as ( select my.chufangid, sum(gy.danjia*coalesce(mc.chufangts,1)*my.shuliang) as yfje
+        from df_lc_menzhen.mz_yizhu my join hz on my.chufangid=hz.chufangid
+        join df_lc_menzhen.mz_chufang mc on my.chufangid=mc.chufangid
+        left join df_yaokufang.gy_yaopinjg gy on my.jiageid=gy.jiageid and gy.chandijglx='DANJIA1' and gy.zuofeibz=0
+        group by my.chufangid ), fy1 as (
+        select my.chufangid, sum(mf.jiesuanje*coalesce(mf.chufangts,1)) as sfje
+        from df_lc_menzhen.mz_yizhu my join hz on my.chufangid=hz.chufangid
+        join df_lc_menzhen.mz_chufang mc on my.chufangid=mc.chufangid
+        left join df_jj_menzhen.mz_feiyong2 mf on my.yizhuid=mf.yizhubh group by my.chufangid
+    ) select * from ( select mc.kaidanrq::varchar "Presc_date", mc.chufangid "Presc_no",
+        mc.zhixingks "Dispensary", mc.jiuzhenkh "Patient_id", mc.bingrenxm "Patient_name",
+        null "Invoice_no", null "Patient_type", hz.chushengrq::varchar "Date_of_birth", hz.xingbiemc "Sex",
+        null "Presc_identity", mc.feiyongxzmc "Charge_type", null "Presc_attr", null "Presc_info",
+        mc.guidingbzzd "Rcpt_info", mc.beizhu "Rcpt_remark", mc.chufangts "Repetition", fy.yfje "Costs",
+        fy1.sfje "Payments", mc.kaidanks "Ordered_by", mc.kaidanksmc "Ordered_by_name", mc.kaidanysxm "Prescribed_by",
+        null "Entered_by", 1 "Dispense_pri", gz.zuzhimc 药房来源, hz.shoufeibz, hz.shenfenzh
+    from df_lc_menzhen.mz_chufang mc join hz on mc.chufangid=hz.chufangid
+    left join fy on fy.chufangid=mc.chufangid left join fy1 on fy1.chufangid=mc.chufangid
+    left join df_zhushuju.gy_zuzhidy gz on mc.zhixingks=gz.zuzhiid )v where  
+    current_timestamp-v."Presc_date"::timestamp<=interval ' 3 day'"""
+
+    # 查询处方详情sql
+    sql_detail = f""" with hz_ori as (select chufangid,yizhubh, case when exists
+           (select 1 from df_jj_menzhen.mz_feiyong2 mf where z.yizhubh=mf.yizhubh
+            group by mf.yizhubh having sum(mf.jiesuanje*coalesce(mf.chufangts,1))>0)
+           then 1 else 0 end as shoufeibz from( select distinct chufangid,yizhubh 
+        from( select mc.chufangid, my.yizhubh, sum(my.shuliang) from df_lc_menzhen.mz_chufang mc
+        join df_lc_menzhen.zj_jiuzhenxx zj on mc.jiuzhenid =zj.jiuzhenid and  zj.xingming not like '%测试%'
+        join df_bingrenzsy.gy_bingrenxx gb on zj.bingrenid=gb.bingrenid 
+        and  (gb.shenfenzh='{patient_id}' or zj.jiuzhenkh='{patient_id}' or gb.yibaokh='{patient_id}')
+        join df_lc_menzhen.mz_yizhu my on mc.chufangid=my.chufangid
+        where ((mc.fayaobz=0 and mc.shoufeibz <>0 and current_timestamp - mc.kaidanrq <=interval '3 day') 
+    	 	or (mc.fayaobz=0 and mc.shoufeibz = 0 and current_timestamp - mc.kaidanrq <=interval '3 day')) 
+        group by mc.chufangid,my.yizhubh having sum(my.shuliang)>0)v )z ), hz as (
+        select distinct z.yizhubh, mc.jiuzhenkh, gb.bingrenid, gb.shenfenzh, gb.yibaokh,
+               gb.chushengrq, gb.xingbiemc, mc.chufangid,z.shoufeibz from df_lc_menzhen.mz_chufang mc
+        join hz_ori z on mc.chufangid =z.chufangid join df_bingrenzsy.gy_bingrenxx gb on mc.bingrenid=gb.bingrenid 
+        and  (gb.shenfenzh='{patient_id}' or mc.jiuzhenkh='{patient_id}' or gb.yibaokh='{patient_id}')), fy as
+        (select my.chufangid,my.yizhubh,my.shunxuhao,my.jiageid,my.yaopingg,my.yaopinmc,my.shuliangdw,my.yicijl,
+        my.yicijldw,my.yishengzt,my.beizhu,gp.pincimc,gy1.yaopingg as gg1,
+        gy1.baozhuangdw,my.geiyaofsmc,hz.shoufeibz, case when my.yicijldw=my.zuixiaodw then my.yicijl
+        when my.yicijldw=my.tijidw then coalesce(my.yicijl/my.tiji, my.zuixiaodwjl::numeric)
+        else coalesce(my.yicijl / my.jiliang, my.zuixiaodwjl::numeric) end as dose,
+        my.zuixiaodw as dose_unit, sum(my.shuliang*coalesce(mc.chufangts,1)) as sl,
+               sum(gy.danjia*coalesce(mc.chufangts,1)*my.shuliang) as yfje
+        from df_lc_menzhen.mz_yizhu my
+        join hz on my.chufangid=hz.chufangid and hz.yizhubh=my.yizhubh
+        join df_lc_menzhen.mz_chufang mc on my.chufangid=mc.chufangid
+        left join df_yaokufang.gy_yaopinmccd gy1 on my.jiageid=gy1.jiageid and gy1.zuofeibz=0
+        left join df_zhushuju.gy_pinci gp on my.pinci=gp.pinciid
+        left join df_yaokufang.gy_yaopinjg gy on my.jiageid=gy.jiageid and gy.chandijglx='DANJIA1' and gy.zuofeibz=0
+        group by my.chufangid,my.yizhubh,my.shunxuhao,my.jiageid,my.yaopingg,my.yaopinmc,my.shuliangdw,my.yicijl,my.yicijldw,my.yishengzt,my.beizhu,gp.pincimc,gy1.yaopingg,
+        gy1.baozhuangdw,my.geiyaofsmc,hz.shoufeibz, case when my.yicijldw=my.zuixiaodw then my.yicijl
+        when my.yicijldw=my.tijidw then coalesce(my.yicijl / my.tiji, my.zuixiaodwjl::numeric)
+        else coalesce(my.yicijl / my.jiliang, my.zuixiaodwjl::numeric) end  ,my.zuixiaodw), fy1 as(
+        select my.chufangid,my.yizhubh,sum(mf.shuliang*coalesce(mf.chufangts,1)) as sl,
+               sum(mf.jiesuanje*coalesce(mf.chufangts,1)) as sfje
+        from df_lc_menzhen.mz_yizhu my
+        join hz on my.chufangid=hz.chufangid and hz.yizhubh=my.yizhubh
+        join df_lc_menzhen.mz_chufang mc on my.chufangid=mc.chufangid
+        left join df_jj_menzhen.mz_feiyong2 mf on my.yizhuid=mf.yizhubh
+        group by my.chufangid,my.yizhubh)
+    select fy.chufangid "Presc_no", fy.shunxuhao "Item_no", fy.yizhubh "Advice_code", fy.jiageid "Drug_code",
+    fy.yaopingg "Drug_spec", fy.yaopinmc "Drug_name", null "Firm_id", null "Firm_name",
+    fy.gg1 "Package_spec", fy.baozhuangdw "Package_units", coalesce(fy1.sl,fy.sl )"Quantity",
+    fy.shuliangdw "Unit", fy.yfje "Costs", fy1.sfje "Payments", fy.yicijl "Dosage", fy.yicijldw "Dosage_units",
+    fy.geiyaofsmc "Administration", fy.pincimc "frequency", fy.yishengzt "Additionusage", fy.beizhu "Rcpt_remark",
+    fy.shoufeibz, fy.dose,fy.dose_unit from fy left join fy1 on fy.chufangid=fy1.chufangid and fy.yizhubh = fy1.yizhubh
+    """
+
+    # ① 处方主表
+    mains = global_tools.call_new_his_pg(sql_presc)
+
+    empty = {'prescriptions': [],
+             'summary': {'presc_count': 0, 'drug_count': 0,
+                         'paid_amount': 0.0, 'unpaid_amount': 0.0}}
+    if not mains:
+        return empty
+
+    presc_nos = [p['Presc_no'] for p in mains if p.get('Presc_no')]
+    if not presc_nos:
+        return empty
+
+    # ② 明细
+    details = global_tools.call_new_his_pg(sql_detail)
+
+    # ③ 按 Presc_no 分组明细
+    detail_map: Dict[str, List[Dict]] = {}
+    for d in details:
+        detail_map.setdefault(d['Presc_no'], []).append(d)
+
+    # ④ 组装结果
+    presc_list = []
+    total_drug = 0
+    paid_amount = 0.0
+    unpaid_amount = 0.0
+    for m in mains:
+        pno = m['Presc_no']
+        items = detail_map.get(pno, [])
+        total_drug += len(items)
+
+        cost = _f(m.get('Costs'))
+        is_paid = int(m.get('shoufeibz') or 0) == 1
+        if is_paid:
+            paid_amount += cost
+        else:
+            unpaid_amount += cost
+
+        presc_list.append({
+            'presc_no': pno,
+            'presc_date': m['Presc_date'].strftime('%Y-%m-%d %H:%M:%S')
+            if hasattr(m.get('Presc_date'), 'strftime')
+            else str(m.get('Presc_date') or ''),
+            'dispensary': m.get('Dispensary'),
+            'dispensary_name': m.get('药房来源'),
+            'dept_name': m.get('Ordered_by_name'),
+            'doctor_name': m.get('Prescribed_by'),
+            'charge_type': m.get('Charge_type'),
+            'rcpt_info': m.get('Rcpt_info'),
+            'rcpt_remark': m.get('Rcpt_remark'),
+            'costs': round(cost, 2),
+            'payments': round(_f(m.get('Payments')), 2),
+            'shoufeibz': int(m.get('shoufeibz') or 0),
+            'details': [{
+                'item_no': d.get('Item_no'),
+                'drug_name': d.get('Drug_name'),
+                'drug_spec': d.get('Drug_spec'),
+                'package_spec': d.get('Package_spec'),
+                'package_units': d.get('Package_units'),
+                'quantity': _f(d.get('Quantity')),
+                'unit': d.get('Unit'),
+                'costs': round(_f(d.get('Costs')), 2),
+                'payments': round(_f(d.get('Payments')), 2),
+                'dosage': _f(d.get('Dosage')),
+                'dosage_units': d.get('Dosage_units'),
+                'administration': d.get('Administration'),
+                'frequency': d.get('frequency'),
+                'additionusage': d.get('Additionusage'),
+                'rcpt_remark': d.get('Rcpt_remark'),
+                'shoufeibz': int(d.get('shoufeibz') or 0),
+            } for d in items]
+        })
+
+    return {
+        'prescriptions': presc_list,
+        'summary': {
+            'presc_count': len(presc_list),
+            'drug_count': total_drug,
+            'paid_amount': round(paid_amount, 2),
+            'unpaid_amount': round(unpaid_amount, 2),
+        }
+    }
+
+
+
+def _fmt_dt(items, fields=('create_time', 'call_time', 'complete_time',
+                            'skip_time', 'medication_time')):
+    for item in items:
+        for key in fields:
+            if item.get(key) and isinstance(item[key], datetime):
+                item[key] = item[key].strftime("%Y-%m-%d %H:%M:%S")
+    return items
+
+
+"""配药页面：待配药 / 已配药分组列表"""
+@mz_router.get("/api/pharmacy/dispensing-queue")
+async def get_dispensing_queue():
+    data = db_manager.get_dispensing_queue()
+    return {
+        'to_dispense': _fmt_dt(data['to_dispense']),
+        'dispensed':   _fmt_dt(data['dispensed']),
+    }
+
+
+"""配药页面：配药完成（medication_state 0 → 1）"""
+@mz_router.post("/api/pharmacy/dispensing-complete")
+async def pharmacy_dispensing_complete(request: CompleteRequest):
+    success = db_manager.complete_dispensing(request.queue_number)
+    if success:
+        await manager.broadcast_all({
+            'type': 'pharmacy_update',
+            'action': 'dispensing_complete',
+            'data': {'queue_number': request.queue_number}
+        })
+        return {'success': True}
+    raise HTTPException(status_code=500, detail="配药完成失败（请检查状态）")
+
+
+"""发药窗口：获取待发药 / 叫号中 / 已发 / 过号"""
+@mz_router.get("/api/pharmacy/dispense-queue")
+async def get_dispense_queue(window_id: Optional[int] = None):
+    return {
+        'ready':     _fmt_dt(db_manager.get_dispense_ready_list()),
+        'calling':   _fmt_dt(db_manager.get_dispense_calling_list(int(window_id))) if window_id else [],
+        'completed': _fmt_dt(db_manager.get_dispense_completed_list()),
+        'skipped':   _fmt_dt(db_manager.get_dispense_skipped_list(window_id)),
+    }
+
+
+"""发药窗口：手动呼叫指定患者"""
+@mz_router.post("/api/pharmacy/dispense-call")
+async def dispense_call(request: PharmacyCallRequest):
+    window = db_manager.get_window_info(request.window_id)
+    if not window:
+        raise HTTPException(status_code=404, detail="窗口不存在")
+
+    queue = db_manager.call_dispense_queue(
+        request.queue_number, request.window_id, window['window_name']
+    )
+    if not queue:
+        return {'success': False, 'message': '该患者已被其他窗口呼叫，或状态已变'}
+
+    _fmt_dt([queue])
+    call_data = {
+        'queue_number': queue['queue_number'],
+        'patient_name': queue.get('patient_name', ''),
+        'business_name': queue.get('business_name', '门诊取药'),
+        'window_id': request.window_id,
+        'window_name': window['window_name'],
+        'call_time': datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    await manager.send_to_window(request.window_id, {
+        'type': 'dispense_call_success', 'data': call_data
+    })
+    await manager.send_to_window(request.window_id, {
+        'type': 'call_success', 'data': call_data
+    })
+    await manager.broadcast_all({'type': 'pharmacy_update'})
+    return {'success': True, 'queue': queue, 'window': window}
+
+
+"""发药窗口：完成发药"""
+@mz_router.post("/api/pharmacy/dispense-complete")
+async def dispense_complete(request: CompleteRequest):
+    success = db_manager.complete_dispense_queue(request.queue_number)
+    if success:
+        await manager.send_to_window(request.window_id, {
+            'type': 'dispense_complete_success',
+            'data': {'queue_number': request.queue_number}
+        })
+        await manager.broadcast_all({'type': 'pharmacy_update'})
+        return {'success': True}
+    raise HTTPException(status_code=500, detail="完成发药失败（请确认状态为 calling）")
+
+
+"""发药窗口：过号"""
+@mz_router.post("/api/pharmacy/dispense-skip")
+async def dispense_skip(request: SkipRequest):
+    success = db_manager.skip_queue(request.queue_number, request.reason)
+    if success:
+        await manager.broadcast_all({'type': 'pharmacy_update'})
+        return {'success': True}
+    raise HTTPException(status_code=500, detail="跳过失败")
+
+
+"""发药窗口：重新激活过号患者"""
+@mz_router.post("/api/pharmacy/dispense-wakeup")
+async def dispense_wakeup(request: WakeUpRequest):
+    success = db_manager.wake_up_dispense(request.patient_id, request.queue_number)
+    if success:
+        await manager.broadcast_all({'type': 'pharmacy_update'})
+        return {'success': True}
+    raise HTTPException(status_code=500, detail="重新激活失败")
+
+
+
 
 
 # =================================================================================================================

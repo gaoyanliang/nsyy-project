@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+    <title>发药窗口 - 排队叫号系统</title>
+    <link rel="stylesheet" href="doctor.css">
+</head>
+<body>
+    <div class="container">
+        <header class="header">
+            <div class="header-left">
+                <div class="logo">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <path d="M10.5 20.5L3.5 13.5C2.1 12.1 2.1 9.9 3.5 8.5L8.5 3.5C9.9 2.1 12.1 2.1 13.5 3.5L20.5 10.5C21.9 11.9 21.9 14.1 20.5 15.5L15.5 20.5C14.1 21.9 11.9 21.9 10.5 20.5Z"/>
+                        <line x1="8.5" y1="8.5" x2="15.5" y2="15.5"/>
+                    </svg>
+                </div>
+                <div class="header-title">
+                    <h1>发药窗口</h1>
+                    <span class="subtitle">手动选择患者发药 · 跨窗口共享</span>
+                </div>
+            </div>
+            <div class="header-right">
+                <a href="../mz_pharmacy/mz_pharmacy.html" class="btn btn-primary" style="margin-right:8px;">
+                    配药页面
+                </a>
+                <div class="window-selector">
+                    <select id="windowSelect"><option value="">加载中...</option></select>
+                    <button class="btn btn-primary" id="switchWindowBtn">切换</button>
+                </div>
+            </div>
+        </header>
+
+        <section class="current-call-card">
+            <div class="current-call-info">
+                <span class="label">当前发药</span>
+                <div class="call-number" id="callNumber">---</div>
+                <div class="patient-name" id="patientName">从下方列表选择患者呼叫</div>
+            </div>
+            <div class="window-badge">
+                <button class="action-btn recall-btn" id="recallBtn">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                        <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/>
+                        <path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+                        <path d="M15.54 8.46a5 5 0 0 1 0 7.07"/>
+                    </svg>
+                    <span>重呼</span>
+                </button>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/>
+                    <circle cx="12" cy="10" r="3"/>
+                </svg>
+                <span id="windowName">发药窗口</span>
+            </div>
+        </section>
+
+        <section class="action-buttons">
+            <button class="action-btn skip-btn" id="skipBtn">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polygon points="5 4 15 12 5 20 5 4"/>
+                    <line x1="19" y1="5" x2="19" y2="19"/>
+                </svg>
+                <span>跳过</span>
+            </button>
+            <button class="action-btn complete-btn" id="completeBtn">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                    <polyline points="20 6 9 17 4 12"/>
+                </svg>
+                <span>完成发药</span>
+            </button>
+        </section>
+
+        <section class="history-section">
+            <div class="tab-header">
+                <button class="tab-btn active" data-tab="ready">
+                    待发药 <span class="tab-count" id="readyCount">0</span>
+                </button>
+                <button class="tab-btn" data-tab="completed">
+                    今日已发 <span class="tab-count" id="completedCount">0</span>
+                </button>
+                <button class="tab-btn" data-tab="skipped">
+                    过号 <span class="tab-count" id="skippedCount">0</span>
+                </button>
+                <button class="btn btn-sm btn-outline refresh-tab-btn" id="refreshBtn">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16">
+                        <polyline points="23 4 23 10 17 10"/>
+                        <path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/>
+                    </svg>
+                    刷新
+                </button>
+            </div>
+            <div class="tab-content">
+                <div id="readyTabContent" class="tab-panel active">
+                    <div class="history-list" id="readyList">
+                        <div class="empty-state"><span>加载中...</span></div>
+                    </div>
+                </div>
+                <div id="completedTabContent" class="tab-panel">
+                    <div class="history-list" id="completedList"></div>
+                </div>
+                <div id="skippedTabContent" class="tab-panel">
+                    <div class="history-list" id="skippedList"></div>
+                </div>
+            </div>
+        </section>
+    </div>
+    <script src="dispense_window.js"></script>
+</body>
+</html>

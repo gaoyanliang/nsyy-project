@@ -64,3 +64,10 @@ class EntryBody(BaseModel):
     prompt: Optional[str] = Field('', description="超声提示应补充内容")
     check_item_id: Optional[int] = Field(None, description="检查项目ID")
     check_item: Optional[str] = Field('', description="检查项目名称")
+
+class PharmacyCallRequest(BaseModel):
+    window_id: int
+    queue_number: str
+    patient_name: Optional[str] = ""
+    business_type: Optional[str] = "medicine"
+

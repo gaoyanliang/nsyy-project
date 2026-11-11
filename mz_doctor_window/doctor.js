@@ -273,7 +273,11 @@ function updateWindowSelect(windowsData) {
         return;
     }
 
-    for (const [id, info] of Object.entries(windowsData)) {
+    for (const [id, info] of Object.entries(windowsData || {})) {
+        // 跳过指定类型的窗口
+        if (info.window_type === 'medicine' || info.window_type === 'pharmacy') {
+            continue;
+        }
         const option = document.createElement('option');
         option.value = id;
         option.textContent = info.window_name || `窗口${id}`;
@@ -440,12 +444,11 @@ function updateBusinessCards(statusData) {
     console.log('当前窗口业务类型：', currentWindowInfo);
 
     if (currentWindowInfo?.window_type === 'general') {
-        businessList = Object.keys(businessTypes);
+        businessList = Object.keys(businessTypes).filter(id => id != '1');
     } else {
         businessList = currentWindowInfo.business_sort
-            .split(',')
-            .map(id => id.trim())
-            .filter(id => businessTypes[id]);   // 过滤掉不存在的业务 ID
+            .split(',').map(id => id.trim())
+            .filter(id => id && id !== '1' && businessTypes[id]);   // 过滤掉不存在的业务 ID
     }
     businessList = [...new Set(businessList)];
 
