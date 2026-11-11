@@ -600,7 +600,7 @@ def manual_report_cv(json_data):
             """
         else:
             sql = f"""
-                SELECT t2.chuangweibm 入院病床, t.xingming 姓名, t.nianling 年龄, t.xingbiedm 性别, t.bingrenid "病人ID", t.zhuyuanhao 住院号, 
+                SELECT t2.chuangweibm 入院病床, t.bingrenzyid, t.zhuyuancs, t.xingming 姓名, t.nianling 年龄, t.xingbiedm 性别, t.bingrenid "病人ID", t.zhuyuanhao 住院号, 
                 t.ruyuanrq 入院日期, t.chuyuanrq 出院日期, t.ruyuanbqid "入院病区ID", t.ruyuanksid "入院科室ID", t.dangqianksid "当前科室ID", 
                 t.dangqianbqid "当前病区ID", case when t.chuyuanrq IS NULL then null else t.dangqianksid end "出院科室ID" 
                 FROM df_jj_zhuyuan.zy_bingrenxx t left join DF_ZHUSHUJU.GY_CHUANGWEI t2 on t.ruyuancwid = t2.chuangweiid
@@ -614,6 +614,10 @@ def manual_report_cv(json_data):
             json_data['patient_gender'] = data[0].get('性别')
             json_data['patient_age'] = data[0].get('年龄')
             json_data['patient_bed_num'] = data[0].get('入院病床', 0)
+            if data[0].get('BINGRENZYID'):
+                json_data['bingrenzyid'] = data[0].get('BINGRENZYID')
+            if data[0].get('ZHUYUANCS'):
+                json_data['zhuyuancs'] = data[0].get('ZHUYUANCS')
             # 判断科室/病区和 最新的科室/病区是否一致
             latest_dept = data[0].get('当前科室ID') if data[0].get('当前科室ID') else data[0].get('入院科室ID')
             if latest_dept:
@@ -809,13 +813,18 @@ def create_cv_by_system(json_data, cv_source):
 
     if cvd['patient_treat_id']:
         sql = f"""
-            SELECT bingrenid "病人ID", zhuyuanhao 住院号, ruyuanrq 入院日期, chuyuanrq 出院日期, xingming 姓名, nianling 年龄,
+            SELECT bingrenid "病人ID", bingrenzyid, zhuyuancs, zhuyuanhao 住院号, ruyuanrq 入院日期, chuyuanrq 出院日期, xingming 姓名, nianling 年龄,
              ruyuanbqid "入院病区ID", ruyuanksid "入院科室ID", dangqianksid "当前科室ID", dangqianbqid "当前病区ID", 
             case when chuyuanrq IS NULL then null else dangqianksid end  "出院科室ID" , dangqiancwbm "当前床号" 
             FROM df_jj_zhuyuan.zy_bingrenxx WHERE zhuyuanhao = '{cvd['patient_treat_id']}' and zaiyuanzt = 0 ORDER BY ruyuanrq DESC
         """
         data = global_tools.call_new_his(sql)
         if data and data[0]:
+            if data[0].get('ZHUYUANCS'):
+                cvd['zhuyuancs'] = data[0].get('ZHUYUANCS')
+            if data[0].get('BINGRENZYID'):
+                cvd['bingrenzyid'] = data[0].get('BINGRENZYID')
+
             cvd['patient_bed_num'] = data[0].get('当前床号') if data[0].get('当前床号') else cvd['patient_bed_num']
             # 判断科室/病区和 最新的科室/病区是否一致
             latest_dept = data[0].get('当前科室ID') if data[0].get('当前科室ID') else data[0].get('入院科室ID')

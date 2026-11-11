@@ -623,10 +623,6 @@ def call_yangcheng_sign_serve(param: dict, ts_sign: bool = False):
             retry_count += 1
             if retry_count <= max_retries:
                 sleep_time = retry_delay * (2 ** (retry_count - 1))  # 指数退避
-                logger.warning(
-                    f"签名服务器连接失败，第 {retry_count}/{max_retries} 次重试..."
-                    f" user_id = {param.get('user_id', '')} 错误: {str(e)}，{sleep_time}秒后重试"
-                )
                 time.sleep(sleep_time)
             else:
                 logger.error(f"签名服务器连接失败，已达最大重试次数 {max_retries}。最后错误: {str(e)}\n")
