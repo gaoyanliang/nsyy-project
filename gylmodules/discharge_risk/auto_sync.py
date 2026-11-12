@@ -57,14 +57,14 @@ def auto_sync():
         from df_his.df_bingli.ws_binglijl wb
              join df_bingli.ws_binglijlnr wb2 on wb.binglijlid = wb2.binglinrid
         where wb.zuofeibz = '0'
-          and wb.wenshuzt = '2'
+          -- and wb.wenshuzt = '2'
           and wb.bingrenzyid = zb.bingrenzyid
           and wb.binglimc in ('抢救记录', '门急诊抢救记录')
         limit 1)                                                                                        抢救记录病历,
        (select '是'
         from df_his.df_jj_zhuyuan.zy_chuangweibd zc
         where zc.zuofeibz = '0'
-          and zc.biandongyy = '4'
+          and zc.biandongyy = '4' and zc.keshimc1 != zc.keshimc2 and zc.bingrenzyid=zb.bingrenzyid
         limit 1)                                                                                        转科,
        case when zb.bingqing in ('2', '3') then '是' else null end                                      入院病情危急,
        (select string_agg( zz.icd10 || '|' || zz.zhenduanmc || '|' || case
@@ -176,12 +176,16 @@ from df_jj_zhuyuan.zy_bingrenxx                zb
      on zb.bingrenzyid = zbb.bingrenzyid
      left join df_jj_zhuyuan.zy_jiesuan1       zj1 on zb.bingrenzyid = zj1.bingrenzyid and zb.jiesuanxh = zj1.jiesuanxh
 where zb.chuyuanrq >= now( )::date - interval '2 days' order by zb.chuyuanrq desc
+-- where zb.zaiyuanzt = '0'
     """
 
     data = global_tools.call_new_his_pg(sql)
     if not data:
         logger.info("No data found for auto_sync discharge risk")
         return
+
+    for item in data:
+        item["出院日期"] = '2026-11-30 00:00:00'
 
     # 直接使用 SessionLocal 创建会话
     db = SessionLocal()
