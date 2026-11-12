@@ -19,7 +19,7 @@ from io import BytesIO
 import pandas as pd
 
 from gylmodules import global_config, global_tools
-from gylmodules.a_special import special_server
+from gylmodules.a_special import special_server, kszsk_server
 from gylmodules.global_tools import api_response
 from gylmodules.utils.db_utils_new import DbUtil
 
@@ -1140,3 +1140,79 @@ def doctor_feedback():
     special_server.doc_feedback(req_json)
 
     return jsonify({"data": "success", 'code': 20000})
+
+
+
+# =========================================================================================
+# ======================================== 考试知识库 ======================================
+# =========================================================================================
+
+
+@special_system.route('/directions', methods=['GET'])
+def directions():
+    direction_type = int(request.args.get('type', 1))
+    data = kszsk_server.list_directions(direction_type)
+    return jsonify({"data": data, 'code': 20000})
+
+
+@special_system.route('/diagnoses', methods=['GET'])
+def diagnoses(*args, **kwargs):
+    direction_id = int(request.args['direction_id'])
+    keyword = request.args.get('keyword', '')
+    page = int(request.args.get('page', 1))
+    page_size = int(request.args.get('page_size', 50))
+    data = kszsk_server.list_diagnoses(direction_id, keyword, page, page_size)
+    return jsonify({"data": data, 'code': 20000})
+
+@special_system.route('/knowledge/list', methods=['GET'])
+def knowledge_list(*args, **kwargs):
+    data = kszsk_server.list_knowledge_by_scenario(int(request.args['scenario_id']))
+    return jsonify({"data": data, 'code': 20000})
+
+
+@special_system.route('/diagnosis/save', methods=['POST'])
+@api_response
+def diagnosis_save(json_data):
+    return kszsk_server.save_diagnosis(json_data)
+
+
+@special_system.route('/diagnosis/delete', methods=['POST'])
+@api_response
+def diagnosis_delete(json_data):
+    return kszsk_server.delete_diagnosis_tree(json_data['id'])
+
+
+@special_system.route('/diagnosis/import', methods=['POST'])
+def diagnosis_import():
+    direction_type = int(request.form.get('direction_type', 1))
+    mode = request.form.get('mode', 'upsert')
+    f = request.files.get('file')
+    if not f:
+        raise ValueError('请上传 Excel 文件')
+    data = kszsk_server.import_excel(direction_type, f.read(), mode)
+    return jsonify({"data": data, 'code': 20000})
+
+
+# ---- 需求一 ----
+@special_system.route('/scenario/writeback', methods=['POST'])
+@api_response
+def scenario_writeback(json_data):
+    return kszsk_server.overwrite_scenarios(
+        int(json_data['diagnosis_id']), json_data['raw_text'],
+    )
+
+
+# ---- 【新增】查询诊断下已有场景 + 任务 ----
+@special_system.route('/scenario/list', methods=['GET'])
+def scenario_list():
+    data = kszsk_server.list_scenarios(int(request.args['diagnosis_id']))
+    return jsonify({"data": data, 'code': 20000})
+
+
+# ---- 需求二 ----
+@special_system.route('/knowledge/writeback', methods=['POST'])
+@api_response
+def knowledge_writeback(json_data):
+    return kszsk_server.overwrite_knowledge(
+        int(json_data['scenario_id']), json_data['raw_text'],
+    )
