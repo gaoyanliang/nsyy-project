@@ -1161,7 +1161,23 @@ def diagnoses(*args, **kwargs):
     keyword = request.args.get('keyword', '')
     page = int(request.args.get('page', 1))
     page_size = int(request.args.get('page_size', 50))
-    data = kszsk_server.list_diagnoses(direction_id, keyword, page, page_size)
+
+    # 【新增】接收过滤参数
+    room_name = request.args.get('room_name', '')
+    op_level_str = request.args.get('op_level', '')
+    op_level = int(op_level_str) if op_level_str else None
+
+    # 【修改】将参数传给服务层
+    data = kszsk_server.list_diagnoses(
+        direction_id, keyword, page, page_size, room_name, op_level
+    )
+    return jsonify({"data": data, 'code': 20000})
+
+
+@special_system.route('/surgery/filters', methods=['GET'])
+def surgery_filters(*args, **kwargs):
+    direction_id = int(request.args['direction_id'])
+    data = kszsk_server.get_surgery_filters(direction_id)
     return jsonify({"data": data, 'code': 20000})
 
 @special_system.route('/knowledge/list', methods=['GET'])

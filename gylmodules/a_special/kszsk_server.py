@@ -36,11 +36,9 @@ def list_directions(direction_type: int):
         """, (direction_type,)))
 
 
-def list_diagnoses(direction_id: int, keyword: str = '', page: int = 1, page_size: int = 50):
-    # 计算偏移量
+def list_diagnoses(direction_id: int, keyword: str = '', page: int = 1, page_size: int = 50,
+                   room_name: str = '', op_level: int = None):
     offset = (page - 1) * page_size
-
-    # 基础条件
     where_sql = "WHERE direction_id = %s AND status = 1"
     params = [direction_id]
 
@@ -49,8 +47,15 @@ def list_diagnoses(direction_id: int, keyword: str = '', page: int = 1, page_siz
         like = f'%{keyword}%'
         params += [like, like]
 
+    if room_name:
+        where_sql += " AND room_name = %s"
+        params.append(room_name)
+
+    if op_level:
+        where_sql += " AND op_level = %s"
+        params.append(op_level)
+
     with _db() as db:
-        # 1. 查询总条数
         count_sql = f"SELECT COUNT(1) AS total FROM kszsk_specialty_diagnosis {where_sql}"
         count_row = db.query_one(count_sql, tuple(params))
         total = count_row['total'] if count_row else 0
@@ -58,22 +63,18 @@ def list_diagnoses(direction_id: int, keyword: str = '', page: int = 1, page_siz
         if total == 0:
             return {'total': 0, 'list': []}
 
-        # 2. 查询分页数据
+        # 返回时带上新增的两个字段
         data_sql = f"""
-            SELECT id, diag_code, diag_name, patient_count, stat_year, sort_no, is_completed
+            SELECT id, diag_code, diag_name, patient_count, stat_year, sort_no, is_completed, room_name, op_level
             FROM kszsk_specialty_diagnosis
             {where_sql}
             ORDER BY patient_count DESC, sort_no, id
             LIMIT %s OFFSET %s
         """
-        # 组合分页参数
         data_params = tuple(params + [page_size, offset])
         rows = db.query_all(data_sql, data_params)
 
-        return {
-            'total': total,
-            'list': list(rows)
-        }
+        return {'total': total, 'list': list(rows)}
 
 
 # ============================================================
@@ -605,6 +606,33 @@ def list_knowledge_by_scenario(scenario_id: int):
             'reference': r['reference_text']
         })
     return result
+
+
+def get_surgery_filters(direction_id: int):
+    with _db() as db:
+        rooms = db.query_all("""
+            SELECT DISTINCT room_name 
+            FROM kszsk_specialty_diagnosis 
+            WHERE direction_id = %s AND room_name IS NOT NULL AND room_name != ''
+        """, (direction_id,))
+        levels = db.query_all("""
+            SELECT DISTINCT op_level 
+            FROM kszsk_specialty_diagnosis 
+            WHERE direction_id = %s AND op_level IS NOT NULL 
+            ORDER BY op_level
+        """, (direction_id,))
+
+        return {
+            'rooms': [r['room_name'] for r in rooms],
+            'levels': [l['op_level'] for l in levels]
+        }
+
+
+
+
+
+
+
 
 
 
