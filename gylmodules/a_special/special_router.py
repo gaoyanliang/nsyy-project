@@ -1148,14 +1148,14 @@ def doctor_feedback():
 # =========================================================================================
 
 
-@special_system.route('/directions', methods=['GET'])
+@special_system.route('/directions', methods=['GET', 'POST'])
 def directions():
     direction_type = int(request.args.get('type', 1))
     data = kszsk_server.list_directions(direction_type)
     return jsonify({"data": data, 'code': 20000})
 
 
-@special_system.route('/diagnoses', methods=['GET'])
+@special_system.route('/diagnoses', methods=['GET', 'POST'])
 def diagnoses(*args, **kwargs):
     direction_id = int(request.args['direction_id'])
     keyword = request.args.get('keyword', '')
@@ -1174,13 +1174,13 @@ def diagnoses(*args, **kwargs):
     return jsonify({"data": data, 'code': 20000})
 
 
-@special_system.route('/surgery/filters', methods=['GET'])
+@special_system.route('/surgery/filters', methods=['GET', 'POST'])
 def surgery_filters(*args, **kwargs):
     direction_id = int(request.args['direction_id'])
     data = kszsk_server.get_surgery_filters(direction_id)
     return jsonify({"data": data, 'code': 20000})
 
-@special_system.route('/knowledge/list', methods=['GET'])
+@special_system.route('/knowledge/list', methods=['GET', 'POST'])
 def knowledge_list(*args, **kwargs):
     data = kszsk_server.list_knowledge_by_scenario(int(request.args['scenario_id']))
     return jsonify({"data": data, 'code': 20000})
@@ -1219,7 +1219,7 @@ def scenario_writeback(json_data):
 
 
 # ---- 【新增】查询诊断下已有场景 + 任务 ----
-@special_system.route('/scenario/list', methods=['GET'])
+@special_system.route('/scenario/list', methods=['GET', 'POST'])
 def scenario_list():
     data = kszsk_server.list_scenarios(int(request.args['diagnosis_id']))
     return jsonify({"data": data, 'code': 20000})

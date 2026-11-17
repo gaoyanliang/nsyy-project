@@ -1,0 +1,1085 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>护理场景与知识点生成系统</title>
+<style>
+  :root {
+    --bg: #f5f7fb;
+    --card: #fff;
+    --primary: #3b6ef6;
+    --primary-soft: #e8eeff;
+    --text: #1f2937;
+    --muted: #6b7280;
+    --border: #e5e7eb;
+    --radius: 12px;
+    --shadow: 0 4px 20px rgba(17, 24, 39, .06);
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    background: var(--bg); color: var(--text); font-size: 14px;
+  }
+  .app { display: flex; height: 100vh; overflow: hidden; }
+
+  /* 左侧诊断面板 */
+  .sidebar { width: 380px; background: var(--card); border-right: 1px solid var(--border); display: flex; flex-direction: column; flex-shrink: 0; }
+  .sidebar-header { padding: 16px; border-bottom: 1px solid var(--border); }
+  .tabs { display: flex; gap: 6px; background: #f0f2f7; padding: 4px; border-radius: 10px; margin-bottom: 12px; }
+  .tabs button { flex: 1; border: 0; background: transparent; padding: 8px; border-radius: 8px; cursor: pointer; color: var(--muted); font-weight: 500; transition: .2s; }
+  .tabs button.active { background: var(--card); color: var(--primary); box-shadow: 0 1px 4px rgba(0,0,0,.08); }
+  .sidebar select, .sidebar input[type=text] { width: 100%; padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px; font-size: 14px; outline: none; }
+  .sidebar input:focus, .sidebar select:focus { border-color: var(--primary); }
+  .search-row { margin-top: 10px; }
+  .diag-list { flex: 1; overflow-y: auto; padding: 8px; }
+  .diag-item { display: flex; align-items: center; gap: 10px; padding: 11px 12px; border-radius: 10px; cursor: pointer; transition: .15s; margin-bottom: 2px; }
+  .diag-item:hover { background: #f5f7fb; }
+  .diag-item.active { background: var(--primary-soft); }
+  .diag-item .code { font-size: 12px; color: var(--muted); min-width: 80px; }
+  .diag-item .name { flex: 1; font-weight: 500; }
+  .diag-item .count { font-size: 12px; color: var(--primary); font-weight: 600; background: #fff; padding: 2px 8px; border-radius: 20px; }
+  .diag-item .ops { display: none; gap: 6px; }
+  .diag-item:hover .ops { display: flex; }
+  .icon-btn { border: 0; background: transparent; cursor: pointer; color: var(--muted); padding: 3px; border-radius: 5px; }
+  .icon-btn:hover { background: #e5e7eb; color: var(--text); }
+  .sidebar-footer { padding: 12px 16px; border-top: 1px solid var(--border); display: flex; gap: 8px; }
+
+  /* 右侧主区域 */
+  .main { flex: 1; overflow-y: auto; padding: 20px 24px; }
+  .empty { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 70%; color: var(--muted); gap: 12px; }
+  .empty svg { opacity: .35; }
+
+  .panel { background: var(--card); border-radius: var(--radius); box-shadow: var(--shadow); padding: 20px; margin-bottom: 18px; }
+  .panel-title { font-size: 16px; font-weight: 600; margin-bottom: 4px; display: flex; align-items: center; gap: 8px; }
+  .panel-sub { color: var(--muted); font-size: 13px; margin-bottom: 14px; }
+  .step-badge { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%; background: var(--primary); color: #fff; font-size: 12px; font-weight: 700; }
+
+  .prompt-box { position: relative; background: #f8fafc; border: 1px solid var(--border); border-radius: 10px; padding: 14px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; line-height: 1.65; white-space: pre-wrap; word-break: break-all; max-height: 280px; overflow-y: auto; color: #374151; }
+  .prompt-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .btn { border: 0; border-radius: 8px; padding: 9px 16px; font-size: 13px; font-weight: 500; cursor: pointer; transition: .2s; display: inline-flex; align-items: center; gap: 6px; }
+  .btn-primary { background: var(--primary); color: #fff; }
+  .btn-primary:hover { background: #2f5ce0; }
+  .btn-outline { background: #fff; border: 1px solid var(--border); color: var(--text); }
+  .btn-outline:hover { border-color: var(--primary); color: var(--primary); }
+  .btn-ghost { background: transparent; color: var(--muted); }
+  .btn-ghost:hover { background: #f0f2f7; }
+  .btn-sm { padding: 6px 12px; font-size: 12px; }
+
+  textarea.writeback { width: 100%; min-height: 150px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; font-family: ui-monospace, monospace; font-size: 12.5px; line-height: 1.6; resize: vertical; outline: none; }
+  textarea.writeback:focus { border-color: var(--primary); }
+  .writeback-row { display: flex; gap: 8px; margin-top: 10px; align-items: center; }
+  .hint { font-size: 12px; color: var(--muted); }
+
+  .scenario-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+  .scenario-tabs button { border: 1px solid var(--border); background: #fff; padding: 7px 14px; border-radius: 20px; cursor: pointer; font-size: 13px; transition: .15s; }
+  .scenario-tabs button.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+
+  .toast { position: fixed; top: 20px; left: 50%; transform: translateX(-50%); background: #1f2937; color: #fff; padding: 10px 20px; border-radius: 8px; font-size: 13px; z-index: 9999; opacity: 0; transition: .3s; pointer-events: none; }
+  .toast.show { opacity: 1; }
+
+  .modal-mask { position: fixed; inset: 0; background: rgba(17,24,39,.4); display: none; align-items: center; justify-content: center; z-index: 999; }
+  .modal-mask.show { display: flex; }
+  .modal { background: #fff; border-radius: 14px; width: 520px; max-width: 92vw; padding: 20px; box-shadow: 0 20px 60px rgba(0,0,0,.2); }
+  .modal h3 { margin: 0 0 14px; font-size: 16px; }
+  .form-row { margin-bottom: 12px; }
+  .form-row label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+  .form-row input, .form-row select { width: 100%; padding: 9px 11px; border: 1px solid var(--border); border-radius: 8px; font-size: 14px; outline: none; }
+  .form-row input:focus, .form-row select:focus { border-color: var(--primary); }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+
+  .task-list { margin-top: 10px; }
+  .task-list .task-item { padding: 8px 10px; background: #f8fafc; border: 1px solid var(--border); border-radius: 8px; margin-bottom: 6px; font-size: 13px; }
+  .task-list .task-item b { color: var(--primary); margin-right: 6px; }
+  .regen-box { margin-top: 16px; padding: 16px; background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 10px; display: flex; align-items: center; justify-content: space-between; }
+  .regen-box .msg { color: #166534; font-size: 13.5px; font-weight: 500; }
+    /* 分页控件 */
+  .pagination { display: flex; align-items: center; justify-content: space-between; padding: 10px 16px; border-top: 1px solid var(--border); background: #fff; }
+  .pagination .page-info { font-size: 12px; color: var(--muted); }
+  .pagination button { border: 1px solid var(--border); background: #fff; border-radius: 6px; padding: 4px 10px; cursor: pointer; font-size: 12px; color: var(--text); transition: .2s; }
+  .pagination button:hover:not(:disabled) { border-color: var(--primary); color: var(--primary); }
+  .pagination button:disabled { background: #f3f4f6; color: #9ca3af; cursor: not-allowed; border-color: var(--border); }
+
+    /* 知识点展开表格 */
+  .kp-table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 12px; background: #fff; border-radius: 6px; overflow: hidden; border: 1px solid var(--border); }
+  .kp-table th, .kp-table td { padding: 8px 12px; text-align: left; border-bottom: 1px solid var(--border); }
+  .kp-table th { background: #f8fafc; color: var(--muted); font-weight: 600; }
+  .kp-table tr:last-child td { border-bottom: none; }
+  .kp-table td.kp-content { color: var(--text); line-height: 1.5; }
+  .kp-table td.kp-ref { color: var(--muted); font-size: 11.5px; line-height: 1.4; max-width: 300px; word-break: break-all; }
+  .kp-tag { display: inline-block; padding: 2px 6px; border-radius: 4px; background: #eef2ff; color: #4f46e5; font-weight: 600; font-size: 12px; }
+  .kp-diff { display: inline-block; width: 24px; height: 24px; line-height: 24px; text-align: center; border-radius: 50%; background: #fef08a; color: #854d0e; font-weight: 600; font-size: 12px; }
+  .kp-toggle { color: #10b981; font-size: 12px; cursor: pointer; margin-left: 8px; text-decoration: underline; text-underline-offset: 2px; }
+  .kp-toggle:hover { color: #059669; }
+  .surgery-tag { font-size: 10px; color: #fff; background: #8b5cf6; padding: 1px 4px; border-radius: 4px; margin-left: 4px; vertical-align: middle; }
+</style>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+</head>
+<body>
+<div class="app">
+  <!-- 左侧诊断面板 -->
+  <aside class="sidebar">
+    <div class="sidebar-header">
+      <div class="tabs">
+        <button class="active" data-type="1">护理方向</button>
+        <button data-type="2">科室方向</button>
+      </div>
+
+      <select id="directionSelect"></select>
+      <div class="search-row">
+        <input type="text" id="diagSearch" placeholder="搜索编码或名称…">
+      </div>
+      <!-- 新增手术筛选栏 -->
+      <div id="surgeryFilters" style="display:none; margin-top:8px; gap:8px;">
+        <select id="roomSelect" style="flex:1; margin-bottom:6px;"><option value="">全部手术室</option></select>
+        <select id="levelSelect" style="flex:1;"><option value="">全部级别</option></select>
+      </div>
+    </div>
+
+    <div class="diag-list" id="diagList"></div>
+    <!-- 替换原有的 .sidebar-footer 及之前的部分 -->
+    <div class="pagination">
+      <button id="btnPrevPage" onclick="changePage(-1)">上一页</button>
+      <span class="page-info" id="pageInfo">第 1 / 1 页</span>
+      <button id="btnNextPage" onclick="changePage(1)">下一页</button>
+    </div>
+    <div class="sidebar-footer">
+      <button class="btn btn-outline btn-sm" style="flex:1" onclick="openImport()">Excel 导入</button>
+      <button class="btn btn-primary btn-sm" style="flex:1" onclick="openDiagnosisModal()">新增诊断</button>
+    </div>
+  </aside>
+
+  <!-- 右侧主区域 -->
+  <main class="main">
+    <div class="empty" id="emptyState">
+      <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/><path d="M9 14h6M9 18h4"/></svg>
+      <div>从左侧选择一个诊断，开始生成场景与知识点</div>
+    </div>
+
+    <div id="workArea" style="display:none">
+      <!-- 步骤 1 -->
+      <section class="panel">
+        <div class="panel-title">
+          <span class="step-badge">1</span> 
+          <span id="step1Title">生成护理场景与任务</span>
+        </div>
+        <div class="panel-sub" id="diagMeta"></div>
+        
+        <!-- 提示词及回写区 -->
+        <div id="scenarioPromptView">
+          <div class="prompt-box" id="scenarioPrompt"></div>
+          <div class="prompt-actions">
+            <button class="btn btn-primary" onclick="copyText(document.getElementById('scenarioPrompt').innerText)">复制提示词</button>
+            <button class="btn btn-outline" onclick="openDeepSeek(document.getElementById('scenarioPrompt').innerText)">打开 DeepSeek</button>
+          </div>
+          <div style="margin-top:16px">
+            <div class="hint" style="margin-bottom:6px">将 DeepSeek 返回的 JSON 粘贴到这里：</div>
+            <textarea class="writeback" id="scenarioWriteback" placeholder="粘贴 DeepSeek 返回的 JSON 代码块…"></textarea>
+            <div class="writeback-row">
+              <button class="btn btn-primary btn-sm" onclick="submitScenarioWriteback()">提交并解析保存</button>
+              <span class="hint">提交前请确认：将覆盖该诊断下已有的场景/任务数据</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 重新生成按钮区 -->
+        <div id="scenarioRegenView" class="regen-box" style="display:none">
+          <div class="msg">✓ 该诊断已生成护理场景与任务。</div>
+          <button class="btn btn-outline" onclick="showScenarioPrompt()">重新生成任务场景</button>
+        </div>
+      </section>
+
+      <!-- 步骤 2 -->
+      <section class="panel">
+        <div class="panel-title">
+          <span class="step-badge">2</span>
+          <span id="step2Title">逐个场景生成知识点</span>
+        </div>
+        <div class="panel-sub">选择场景后复制提示词，回写 DeepSeek 返回的 JSON。每个场景单独生成、单独回写。</div>
+        
+        <div class="scenario-tabs" id="scenarioTabs"></div>
+        
+        <div id="knowledgePanel" style="display:none">
+          <div class="task-list" id="taskList"></div>
+          
+          <!-- 知识点提示词及回写区 -->
+          <div id="knowledgePromptView" style="margin-top:16px">
+            <div class="prompt-box" id="knowledgePrompt"></div>
+            <div class="prompt-actions">
+              <button class="btn btn-primary" onclick="copyText(document.getElementById('knowledgePrompt').innerText)">复制提示词</button>
+              <button class="btn btn-outline" onclick="openDeepSeek(document.getElementById('knowledgePrompt').innerText)">打开 DeepSeek</button>
+            </div>
+            <div style="margin-top:16px">
+              <div class="hint" style="margin-bottom:6px">将 DeepSeek 返回的 JSON 粘贴到这里：</div>
+              <textarea class="writeback" id="knowledgeWriteback" placeholder="粘贴 DeepSeek 返回的 JSON 代码块…"></textarea>
+              <div class="writeback-row">
+                <button class="btn btn-primary btn-sm" onclick="submitKnowledgeWriteback()">提交并解析保存</button>
+                <span class="hint">提交前请确认：将覆盖该场景下已有知识点</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 知识点重新生成按钮区 -->
+          <div id="knowledgeRegenView" class="regen-box" style="display:none">
+            <div class="msg">✓ 该场景的知识点已生成完毕。</div>
+            <button class="btn btn-outline" onclick="showKnowledgePrompt()">重新生成知识点</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<!-- 诊断编辑弹窗 -->
+<div class="modal-mask" id="diagModal">
+  <div class="modal">
+    <h3 id="diagModalTitle">新增诊断</h3>
+    <input type="hidden" id="diagId">
+    <div class="form-row"><label>诊断编码 *</label><input id="diagCode" placeholder="如 I10.x00x032"></div>
+    <div class="form-row"><label>诊断名称 *</label><input id="diagName" placeholder="如 高血压"></div>
+    <div class="form-row"><label>患者数</label><input id="diagCount" type="number" value="0"></div>
+    <div class="form-row"><label>统计年度</label><input id="diagYear" type="number" placeholder="如 2025"></div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" onclick="closeModal()">取消</button>
+      <button class="btn btn-primary" onclick="saveDiagnosis()">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- Excel 导入弹窗 -->
+<div class="modal-mask" id="importModal">
+  <div class="modal">
+    <h3>Excel 导入诊断</h3>
+    <div class="hint" style="margin-bottom:12px">
+      表头需包含：专业、诊断编码、诊断、患者数、统计年度（患者数/年度可空）。
+      出现任何错误行时整批回滚，请根据返回的错误提示修正后重新导入。
+    </div>
+    <div class="form-row"><label>导入模式</label>
+      <select id="importMode">
+        <option value="upsert">覆盖（同方向同编码则更新）</option>
+        <option value="insert">仅新增（已存在则跳过）</option>
+      </select>
+    </div>
+    <div class="form-row"><label>选择文件</label><input type="file" id="importFile" accept=".xlsx,.xls"></div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" onclick="closeImport()">取消</button>
+      <button class="btn btn-primary" onclick="doImport()">开始导入</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const API = 'http://127.0.0.1:8080/gyl/special';
+
+const state = {
+  directionType: 1,
+  directions: [],
+  directionId: null,
+  diagnoses: [],       // 当前页的数据
+  totalDiagnoses: 0,   // 总条数
+  currentPage: 1,      // 当前页码
+  pageSize: 50,        // 每页条数 (可以根据左侧面板高度微调)
+  currentDiag: null,
+  scenarios: [],
+  currentScenarioIndex: 0,
+};
+
+/* ---------- 工具 ---------- */
+function esc(s) {
+  if (s === null || s === undefined) return '';
+  return String(s)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function toast(msg, ms = 2200) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove('show'), ms);
+}
+
+async function copyText(text) {
+  if (!text) { toast('没有可复制的内容'); return; }
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('已复制到剪贴板');
+  } catch (e) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.left = '-9999px';
+    document.body.appendChild(ta);
+    ta.select();
+    try {
+      document.execCommand('copy');
+      toast('已复制（兼容模式）');
+    } catch (e2) {
+      toast('复制失败，请手动选择');
+    }
+    document.body.removeChild(ta);
+  }
+}
+
+function openDeepSeek(prompt) {
+  if (!prompt) { toast('没有可发送的内容'); return; }
+  
+  // 方案A：使用原生 ?q= 参数预填（推荐）
+  // 建议设置一个阈值（例如 1500 字符），超长时降级为复制模式
+  const MAX_URL_LEN = 2000;
+  const encodedPrompt = encodeURIComponent(prompt);
+  
+  if (encodedPrompt.length < MAX_URL_LEN) {
+    // 直接跳转并预填，不自动发送（手动回车发送）
+    const url = `https://chat.deepseek.com/?q=${encodedPrompt}`;
+    window.open(url, '_blank');
+    toast('已打开 DeepSeek，提示词已自动填入输入框', 3000);
+  } else {
+    // 超长提示词，降级为复制+打开首页
+    copyText(prompt);
+    window.open('https://chat.deepseek.com/', '_blank');
+    toast('提示词较长，已复制到剪贴板，请在 DeepSeek 中粘贴 (Ctrl+V)', 4000);
+  }
+}
+
+async function api(path, options = {}) {
+  const res = await fetch(API + path, {
+    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+    ...options,
+  });
+  const json = await res.json();
+  
+  if (json && json.code !== undefined && json.code !== 0 && json.code !== 20000) {
+    throw new Error(json.msg || json.res || '请求失败');
+  }
+  
+  if (json && json.data !== undefined) return json.data;
+  if (json && json.res !== undefined) return json.res;
+  return json;
+}
+
+/* ---------- 方向 / 诊断 ---------- */
+async function loadDirections() {
+  try {
+    state.directions = await api('/directions?type=' + state.directionType);
+    const sel = document.getElementById('directionSelect');
+    
+    if (!state.directions || !state.directions.length) {
+      sel.innerHTML = '<option value="">暂无专业方向</option>';
+      document.getElementById('diagList').innerHTML =
+        '<div class="hint" style="padding:16px">该类型下还没有专业方向，请通过 Excel 导入或去数据库中维护</div>';
+      return;
+    }
+
+    sel.innerHTML = state.directions.map(d =>
+      `<option value="${d.id}">${esc(d.direction_name)}</option>`
+    ).join('');
+    
+    // 【修复】初始化时调用 handleDirectionChange 而不是直接 loadDiagnoses
+    const firstDir = state.directions[0];
+    await handleDirectionChange(firstDir.id, firstDir.direction_name);
+    
+  } catch (e) {
+    toast('加载方向失败：' + e.message);
+  }
+}
+
+async function loadDiagnoses() {
+  if (!state.directionId) return;
+  try {
+    const keyword = document.getElementById('diagSearch').value.trim();
+    const room = document.getElementById('roomSelect').value;
+    const level = document.getElementById('levelSelect').value;
+
+     // 判断是否处于手术方向
+    const isSurgery = document.getElementById('surgeryFilters').style.display !== 'none';
+    const extraParams = isSurgery ? `&room_name=${encodeURIComponent(room)}&op_level=${level}` : '';
+
+    const res = await api(
+      `/diagnoses?direction_id=${state.directionId}&keyword=${encodeURIComponent(keyword)}&page=${state.currentPage}&page_size=${state.pageSize}${extraParams}`
+    );
+    
+    // 兼容后端的对象返回
+    state.diagnoses = res.list || [];
+    state.totalDiagnoses = res.total || 0;
+    
+    renderDiagnoses();
+    updatePaginationUI();
+  } catch (e) {
+    toast('加载诊断失败：' + e.message);
+  }
+}
+
+function updatePaginationUI() {
+  const totalPages = Math.max(1, Math.ceil(state.totalDiagnoses / state.pageSize));
+  document.getElementById('pageInfo').textContent = `第 ${state.currentPage} / ${totalPages} 页 (共${state.totalDiagnoses}条)`;
+  
+  document.getElementById('btnPrevPage').disabled = state.currentPage <= 1;
+  document.getElementById('btnNextPage').disabled = state.currentPage >= totalPages;
+}
+
+function changePage(delta) {
+  const totalPages = Math.max(1, Math.ceil(state.totalDiagnoses / state.pageSize));
+  const newPage = state.currentPage + delta;
+  
+  if (newPage >= 1 && newPage <= totalPages) {
+    state.currentPage = newPage;
+    loadDiagnoses();
+  }
+}
+
+
+async function handleDirectionChange(directionId, directionName) {
+  state.directionId = directionId;
+  state.currentPage = 1;
+  
+  const isSurgery = directionName.includes('手术');
+  const filterPanel = document.getElementById('surgeryFilters');
+  
+  if (isSurgery) {
+    filterPanel.style.display = 'flex';
+    await loadSurgeryFilters(directionId); // 加载下拉框数据
+  } else {
+    filterPanel.style.display = 'none';
+    document.getElementById('roomSelect').value = '';
+    document.getElementById('levelSelect').value = '';
+  }
+  
+  await loadDiagnoses();
+}
+
+async function loadSurgeryFilters(directionId) {
+  try {
+    const res = await api(`/surgery/filters?direction_id=${directionId}`);
+    
+    const roomSelect = document.getElementById('roomSelect');
+    roomSelect.innerHTML = '<option value="">全部手术室</option>' + 
+      res.rooms.map(r => `<option value="${esc(r)}">${esc(r)}</option>`).join('');
+      
+    const levelSelect = document.getElementById('levelSelect');
+    levelSelect.innerHTML = '<option value="">全部级别</option>' + 
+      res.levels.map(l => `<option value="${l}">${l}级手术</option>`).join('');
+  } catch (e) {
+    console.error('加载手术室失败', e);
+  }
+}
+
+
+function renderDiagnoses() {
+  const list = document.getElementById('diagList');
+  if (!state.diagnoses || !state.diagnoses.length) {
+    list.innerHTML = '<div class="hint" style="padding:16px">没有诊断数据</div>';
+    return;
+  }
+
+  const iconUser = `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="vertical-align:-2px;margin-right:4px;color:#6b7280;"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`;
+  const iconCheck = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" style="color:#10b981;margin-left:8px;" title="已全部生成完毕"><path d="M20 6L9 17l-5-5"/></svg>`;
+
+  list.innerHTML = state.diagnoses.map(d => `
+    <div class="diag-item ${state.currentDiag && state.currentDiag.id === d.id ? 'active' : ''}"
+         onclick="selectDiagnosis(${d.id})">
+      <span class="code">${esc(d.diag_code)}</span>
+      <span class="name" style="display:flex;flex-direction:column;align-items:flex-start;">
+        <div>
+          ${esc(d.diag_name)}
+          ${d.is_completed == 1 ? iconCheck : ''}
+        </div>
+        ${d.room_name ? `<div style="font-size:11px;margin-top:2px;">
+          <span class="surgery-tag">${esc(d.room_name)}</span>
+          <span class="surgery-tag" style="background:#f59e0b;">${d.op_level}级</span>
+        </div>` : ''}
+      </span>
+      <span class="count" style="display:flex;align-items:center;gap:2px;">
+        ${iconUser} ${d.patient_count}
+      </span>
+      <span class="ops" onclick="event.stopPropagation()">
+        <button class="icon-btn" title="编辑" onclick="openDiagnosisModal(${d.id})">✎</button>
+        <button class="icon-btn" title="删除" onclick="deleteDiagnosis(${d.id})">✕</button>
+      </span>
+    </div>
+  `).join('');
+}
+
+async function selectDiagnosis(id) {
+  state.currentDiag = state.diagnoses.find(d => d.id === id);
+  renderDiagnoses();
+  document.getElementById('emptyState').style.display = 'none';
+  document.getElementById('workArea').style.display = 'block';
+  document.getElementById('diagMeta').textContent =
+    `${state.currentDiag.diag_code}  ${state.currentDiag.diag_name}  ·  患者数 ${state.currentDiag.patient_count}`;
+
+  document.getElementById('scenarioPrompt').textContent = buildScenarioPrompt(state.currentDiag);
+  document.getElementById('scenarioWriteback').value = '';
+
+  await loadScenarios(state.currentDiag.id);
+}
+
+function buildScenarioPrompt(diag) {
+  // 从 state 中找出当前选中的专业方向名称
+  const currentDir = state.directions.find(d => d.id === state.directionId);
+  const dirName = currentDir ? currentDir.direction_name : '相关科室';
+
+  return `你是医院科教科资深专家，现在需要为 ${diag.diag_code} ${diag.diag_name} 设定常见护理场景，及其关联的知识点，以便对【${dirName}】方向的学员进行测试。
+
+第一步生成常见护理场景，以及每个护理场景对应的核心护理任务。场景数量大于5个，每个场景对应护理任务数量大于5个。
+
+**输出要求（必须严格遵守）**：
+只输出一个 JSON 代码块，不要输出任何解释、前后缀文字。JSON 结构如下：
+\`\`\`json
+[
+  {
+    "scenario_no": 1,
+    "scenario": "场景名称",
+    "scenario_desc": "临床情景说明",
+    "tasks": [
+      {"task_no": 1, "task": "护理任务名称", "task_desc": "护理任务说明"}
+    ]
+  }
+]
+\`\`\``;
+}
+
+/* ---------- 场景列表及动态视图控制 ---------- */
+async function loadScenarios(diagnosisId) {
+  try {
+    // 【新增】记录当前选中的场景 ID（如果是首次加载，则为 null）
+    let currentSid = null;
+    if (state.scenarios && state.scenarios.length > 0 && state.scenarios[state.currentScenarioIndex]) {
+      currentSid = state.scenarios[state.currentScenarioIndex].id;
+    }
+
+    state.scenarios = await api('/scenario/list?diagnosis_id=' + diagnosisId);
+    
+    // 默认选中第 0 个
+    state.currentScenarioIndex = 0;
+    
+    // 【新增】如果之前有选中的场景，找出它在最新列表中的位置
+    if (currentSid) {
+      const newIdx = state.scenarios.findIndex(s => s.id === currentSid);
+      if (newIdx !== -1) {
+        state.currentScenarioIndex = newIdx;
+      }
+    }
+
+    const tabs = document.getElementById('scenarioTabs');
+    const panel = document.getElementById('knowledgePanel');
+
+    if (state.scenarios && state.scenarios.length) {
+      // 步骤1已有数据，隐藏提示词，展示重新生成按钮
+      document.getElementById('scenarioPromptView').style.display = 'none';
+      document.getElementById('scenarioRegenView').style.display = 'flex';
+      document.getElementById('step1Title').textContent = '重新生成任务场景';
+
+      renderScenarioTabs();
+      selectScenario(state.currentScenarioIndex); // 使用记住的索引
+    } else {
+      // 步骤1无数据，展示提示词
+      document.getElementById('scenarioPromptView').style.display = 'block';
+      document.getElementById('scenarioRegenView').style.display = 'none';
+      document.getElementById('step1Title').textContent = '生成护理场景与任务';
+
+      tabs.innerHTML = '<div class="hint">暂无场景数据，请先完成步骤 1 回写</div>';
+      panel.style.display = 'none';
+      document.getElementById('taskList').innerHTML = '';
+    }
+  } catch (e) {
+    toast('加载场景失败：' + e.message);
+  }
+}
+
+function renderScenarioTabs() {
+  const tabs = document.getElementById('scenarioTabs');
+  tabs.innerHTML = state.scenarios.map((s, i) => `
+    <button class="${i === state.currentScenarioIndex ? 'active' : ''}" onclick="selectScenario(${i})">
+      场景 ${s.scenario_no} 
+      ${s.has_kp ? '<span style="color:#10b981;margin-left:4px;font-weight:bold;">✓</span>' : ''}
+    </button>
+  `).join('');
+}
+
+function selectScenario(i) {
+  state.currentScenarioIndex = i;
+  renderScenarioTabs();
+  const s = state.scenarios[i];
+
+  // 展示当前场景任务列表
+  const taskList = document.getElementById('taskList');
+  if (!s.tasks || !s.tasks.length) {
+    taskList.innerHTML = '<div class="hint">该场景暂无护理任务，请检查步骤 1 的返回是否完整</div>';
+  } else {
+    taskList.innerHTML = s.tasks.map(t => `
+      <div class="task-item" style="display:flex; flex-direction:column; gap:6px;">
+        <div>
+          <b>${s.scenario_no}-${t.task_no}</b>${esc(t.task)}：${esc(t.task_desc || '')}
+          ${t.kp_count > 0 ? `<span class="kp-toggle" onclick="toggleKnowledge(${s.scenario_no}, ${t.task_no})">👁️ 查看已生成 ${t.kp_count} 个知识点</span>` : `<span style="color:#10b981;font-size:12px;margin-left:8px;">未生成</span>`}
+        </div>
+        <!-- 用于容纳展开的知识点表格 -->
+        <div id="kp-area-${s.scenario_no}-${t.task_no}" style="display:none;"></div>
+      </div>
+    `).join('');
+  }
+
+  // 构建提示词（隐藏备用）
+  const taskLines = (s.tasks || []).map(t =>
+    `${t.task_no}. ${t.task}：${t.task_desc || ''}`
+  ).join('\n');
+
+  document.getElementById('knowledgePrompt').textContent =
+`你是医院科教科资深专家。针对以下护理场景及其护理任务，逐一列举每项任务对应的知识点。
+
+场景编号：${s.scenario_no}
+场景：${s.scenario}
+临床情景说明：${s.scenario_desc || ''}
+
+护理任务列表：
+${taskLines}
+
+要求：
+1. 每项任务的知识点不少于5个。
+2. 评价每个知识点对应的难度系数（1-10）。
+3. 知识点设计和难度评价，要根据国内人卫出版社的四年制本科护理教材或国家卫健委十四五规划教材(医学本科)，及国内公开的护理规程及指南(官方发表)
+4. 每个知识点后附文献依据。
+
+**输出要求（必须严格遵守）**：
+只输出一个 JSON 代码块，不要输出任何解释、前后缀文字。JSON 根节点必须包含 scenario_no 字段，结构如下：
+\`\`\`json
+{
+  "scenario_no": ${s.scenario_no},
+  "tasks": [
+    {
+      "task_no": 1,
+      "knowledge_points": [
+        {"kp_no": 1, "kp_content": "知识点内容", "difficulty": 3, "reference": "文献依据，必须列出文献名称及版本"}
+      ]
+    }
+  ]
+}
+\`\`\``;
+
+  // 【核心】步骤2根据是否已生成知识点，切换视图
+  if (s.has_kp) {
+    document.getElementById('knowledgePromptView').style.display = 'none';
+    document.getElementById('knowledgeRegenView').style.display = 'flex';
+    document.getElementById('step2Title').textContent = '重新生成知识点';
+  } else {
+    document.getElementById('knowledgePromptView').style.display = 'block';
+    document.getElementById('knowledgeRegenView').style.display = 'none';
+    document.getElementById('step2Title').textContent = '逐个场景生成知识点';
+  }
+
+  document.getElementById('knowledgePanel').style.display = 'block';
+  document.getElementById('knowledgeWriteback').value = '';
+}
+
+/* 点击重新生成时的展开控制 */
+function showScenarioPrompt() {
+  document.getElementById('scenarioPromptView').style.display = 'block';
+  document.getElementById('scenarioRegenView').style.display = 'none';
+  document.getElementById('step1Title').textContent = '生成护理场景与任务';
+}
+
+function showKnowledgePrompt() {
+  document.getElementById('knowledgePromptView').style.display = 'block';
+  document.getElementById('knowledgeRegenView').style.display = 'none';
+  document.getElementById('step2Title').textContent = '逐个场景生成知识点';
+}
+
+/* ---------- 需求一：回写场景 ---------- */
+async function submitScenarioWriteback() {
+  const raw = document.getElementById('scenarioWriteback').value.trim();
+  if (!raw) { toast('请先粘贴 DeepSeek 返回内容'); return; }
+  if (!confirm('将覆盖该诊断下已有的场景和任务，确定继续？')) return;
+  
+  let r;
+  try {
+    r = await api('/scenario/writeback', {
+      method: 'POST',
+      body: JSON.stringify({ diagnosis_id: state.currentDiag.id, raw_text: raw }),
+    });
+  } catch (e) {
+    toast('回写失败：' + e.message, 4000);
+    return;
+  }
+
+  toast(`保存成功：${r.scenarios} 个场景，${r.tasks} 个任务`);
+  document.getElementById('scenarioWriteback').value = '';
+
+    // 更新本地状态和图标
+  if (r.is_completed !== undefined && state.currentDiag) {
+    state.currentDiag.is_completed = r.is_completed;
+    const diagInList = state.diagnoses.find(x => x.id === state.currentDiag.id);
+    if (diagInList) diagInList.is_completed = r.is_completed;
+    renderDiagnoses(); // 重绘列表，展现绿勾
+  }
+  
+  try {
+    await loadScenarios(state.currentDiag.id);
+  } catch (e) {
+    console.error('刷新失败', e);
+  }
+}
+
+/* ---------- 需求二：回写知识点 ---------- */
+
+async function submitKnowledgeWriteback() {
+  const raw = document.getElementById('knowledgeWriteback').value.trim();
+  if (!raw) { toast('请先粘贴 DeepSeek 返回内容'); return; }
+
+    // 【防呆校验】检查是否包含知识点关键字
+  if (!raw.includes('knowledge_points')) {
+    alert('❌ 数据格式错误：未检测到【知识点】数据。\n\n请确认您是否将“步骤1（场景任务）”的返回结果，错误地粘贴到了这里？\n\n当前回写框需要粘贴的是包含 "knowledge_points" 的 JSON。');
+    return;
+  }
+  
+  const s = state.scenarios[state.currentScenarioIndex];
+  if (!s) { toast('请先选择场景'); return; }
+  
+  // 【防呆拦截】检查文本中是否包含当前的场景编号
+  // 考虑到格式可能有空格，用正则宽松匹配 "scenario_no": 1
+  const reg = new RegExp(`"scenario_no"\\s*:\\s*${s.scenario_no}`);
+  const hasScenarioNo = reg.test(raw) || raw.includes(s.scenario); // 有些模型可能会把场景名字也写进去
+  
+  if (!hasScenarioNo) {
+    if (!confirm(`⚠️ 警告：数据可能错位！\n\n当前操作的是【场景 ${s.scenario_no}】。\n但您粘贴的内容中没有检测到该场景的标识。\n\n如果您同时打开了多个 DeepSeek 窗口，请务必确认没有复制错！\n\n仍要强制提交吗？`)) {
+      return;
+    }
+  } else {
+    if (!confirm('将覆盖该场景下已有知识点，确定继续？')) return;
+  }
+
+  let r;
+  try {
+    r = await api('/knowledge/writeback', {
+      method: 'POST',
+      body: JSON.stringify({ scenario_id: s.id, raw_text: raw }),
+    });
+  } catch (e) {
+    // 如果后端因为编号不匹配抛出了错误，会在这里弹出来
+    alert('❌ 回写被拦截：\n' + e.message);
+    return;
+  }
+
+  toast(`保存成功：${r.tasks} 个任务，${r.knowledge_points} 个知识点`);
+  document.getElementById('knowledgeWriteback').value = '';
+
+   // 更新本地状态和图标
+  if (r.is_completed !== undefined && state.currentDiag) {
+    state.currentDiag.is_completed = r.is_completed;
+    const diagInList = state.diagnoses.find(x => x.id === state.currentDiag.id);
+    if (diagInList) diagInList.is_completed = r.is_completed;
+    renderDiagnoses(); 
+  }
+  
+  try {
+    await loadScenarios(state.currentDiag.id);
+    selectScenario(state.currentScenarioIndex);
+  } catch (e) {
+    console.error('刷新失败', e);
+  }
+}
+
+
+/* ---------- 查看知识点详情 ---------- */
+async function toggleKnowledge(scenarioNo, taskNo) {
+  const container = document.getElementById(`kp-area-${scenarioNo}-${taskNo}`);
+  if (!container) return;
+
+  // 如果已经展开，则收起
+  if (container.style.display === 'block') {
+    container.style.display = 'none';
+    return;
+  }
+
+  // 如果还没有加载过数据，则请求后端
+  if (container.innerHTML === '') {
+    container.innerHTML = '<div class="hint" style="padding:10px;">正在加载知识点...</div>';
+    container.style.display = 'block';
+    
+    const s = state.scenarios[state.currentScenarioIndex];
+    try {
+      const data = await api(`/knowledge/list?scenario_id=${s.id}`);
+      // 获取当前任务的对应知识点数组
+      const kps = data[taskNo] || [];
+      
+      if (kps.length === 0) {
+        container.innerHTML = '<div class="hint" style="padding:10px;">没有查找到详细知识点</div>';
+        return;
+      }
+
+      // 渲染表格
+      container.innerHTML = `
+        <table class="kp-table">
+          <thead>
+            <tr>
+              <th style="width:80px;">编号</th>
+              <th>知识点</th>
+              <th style="width:60px;text-align:center;">难度</th>
+              <th style="width:250px;">文献依据</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${kps.map(kp => `
+              <tr>
+                <td><span class="kp-tag">${scenarioNo}-${taskNo}-${kp.kp_no}</span></td>
+                <td class="kp-content">${esc(kp.kp_content)}</td>
+                <td style="text-align:center;"><span class="kp-diff" title="难度系数">${kp.difficulty}</span></td>
+                <td class="kp-ref">${esc(kp.reference || '-')}</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      `;
+    } catch (e) {
+      container.innerHTML = `<div class="hint" style="padding:10px;color:#dc2626;">加载失败：${e.message}</div>`;
+    }
+  } else {
+    // 已经加载过，直接显示
+    container.style.display = 'block';
+  }
+}
+
+
+/* ---------- 诊断增删改 ---------- */
+function openDiagnosisModal(id) {
+  document.getElementById('diagModal').classList.add('show');
+  document.getElementById('diagModalTitle').textContent = id ? '编辑诊断' : '新增诊断';
+  if (id) {
+    const d = state.diagnoses.find(x => x.id === id);
+    document.getElementById('diagId').value = d.id;
+    document.getElementById('diagCode').value = d.diag_code;
+    document.getElementById('diagName').value = d.diag_name;
+    document.getElementById('diagCount').value = d.patient_count;
+    document.getElementById('diagYear').value = d.stat_year || '';
+  } else {
+    document.getElementById('diagId').value = '';
+    document.getElementById('diagCode').value = '';
+    document.getElementById('diagName').value = '';
+    document.getElementById('diagCount').value = 0;
+    document.getElementById('diagYear').value = '';
+  }
+}
+
+function closeModal() {
+  document.getElementById('diagModal').classList.remove('show');
+}
+
+async function saveDiagnosis() {
+  const payload = {
+    id: document.getElementById('diagId').value || undefined,
+    direction_id: state.directionId,
+    diag_code: document.getElementById('diagCode').value.trim(),
+    diag_name: document.getElementById('diagName').value.trim(),
+    patient_count: parseInt(document.getElementById('diagCount').value) || 0,
+    stat_year: document.getElementById('diagYear').value
+      ? parseInt(document.getElementById('diagYear').value) : null,
+  };
+  if (!payload.diag_code || !payload.diag_name) { toast('编码和名称为必填'); return; }
+  try {
+    await api('/diagnosis/save', { method: 'POST', body: JSON.stringify(payload) });
+    toast('保存成功');
+    closeModal();
+    await loadDiagnoses();
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+async function deleteDiagnosis(id) {
+  const d = state.diagnoses.find(x => x.id === id);
+  if (!confirm(`确定删除「${d.diag_name}」及其全部场景/任务/知识点？`)) return;
+  try {
+    await api('/diagnosis/delete', { method: 'POST', body: JSON.stringify({ id }) });
+    toast('已删除');
+    if (state.currentDiag && state.currentDiag.id === id) {
+      state.currentDiag = null;
+      state.scenarios = [];
+      document.getElementById('workArea').style.display = 'none';
+      document.getElementById('emptyState').style.display = 'flex';
+    }
+    await loadDiagnoses();
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+/* ---------- Excel 导入 ---------- */
+function openImport() { document.getElementById('importModal').classList.add('show'); }
+function closeImport() { document.getElementById('importModal').classList.remove('show'); }
+
+async function doImport() {
+  const f = document.getElementById('importFile').files[0];
+  if (!f) { toast('请选择文件'); return; }
+  if (!/\.(xlsx|xls)$/i.test(f.name)) { toast('仅支持 .xlsx / .xls 文件'); return; }
+
+  const fd = new FormData();
+  fd.append('file', f);
+  fd.append('direction_type', state.directionType);
+  fd.append('mode', document.getElementById('importMode').value);
+
+  const btn = document.querySelector('#importModal .btn-primary');
+  if (btn) { btn.disabled = true; btn.textContent = '导入中…'; }
+
+  try {
+    const res = await fetch(API + '/diagnosis/import', { method: 'POST', body: fd });
+    const text = await res.text();
+    let json;
+    try {
+      json = JSON.parse(text);
+    } catch (e) {
+      alert(`服务端返回了非 JSON 响应（HTTP ${res.status}）。\n请检查后端日志。\n\n响应片段：\n${text.slice(0, 300)}`);
+      return;
+    }
+
+    if (json.code !== 0 && json.code !== 20000) {
+      alert('导入失败：' + (json.msg || '未知错误'));
+      return;
+    }
+
+    const r = json.data;
+    if (r.errors && r.errors.length) {
+      showImportErrors(r);
+    } else {
+      toast(`导入完成：成功 ${r.success} 条，跳过 ${r.skipped} 条`);
+      closeImport();
+      await loadDiagnoses();
+    }
+  } catch (e) {
+    console.error(e);
+    alert('请求失败：' + e.message + '\n请检查网络或后端服务状态。');
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '开始导入'; }
+  }
+}
+
+/* 导入错误弹窗 */
+function showImportErrors(r) {
+  const mask = document.createElement('div');
+  mask.className = 'modal-mask show';
+  mask.style.zIndex = 10000;
+  
+  const displayErrors = r.errors;
+  const errorCount = r.error_count || r.errors.length;
+
+  mask.innerHTML = `
+    <div class="modal" style="width:680px">
+      <h3 style="color:#dc2626">导入未成功${r.rolled_back ? '（已整体回滚）' : ''}</h3>
+      <div class="hint" style="margin-bottom:10px">
+        共发现 <b style="color:#dc2626">${errorCount}</b> 处错误，请按下面清单修正 Excel 后重新导入。
+        ${errorCount > 100 ? '（下方仅展示前 100 条）' : ''}
+      </div>
+      <div style="max-height:350px;overflow:auto;border:1px solid var(--border);border-radius:8px">
+        <table style="width:100%;border-collapse:collapse;font-size:12.5px">
+          <thead style="background:#f8fafc;position:sticky;top:0;z-index:1">
+            <tr>
+              <th style="padding:8px;text-align:left;width:70px;border-bottom:1px solid #eee">行号</th>
+              <th style="padding:8px;text-align:left;width:70px;border-bottom:1px solid #eee">列</th>
+              <th style="padding:8px;text-align:left;border-bottom:1px solid #eee">错误信息</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${displayErrors.map(e => `
+              <tr style="border-top:1px solid var(--border)">
+                <td style="padding:6px 8px">${esc(e.row)}</td>
+                <td style="padding:6px 8px">${esc(e.col)}</td>
+                <td style="padding:6px 8px;color:#dc2626">${esc(e.msg)}</td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      </div>
+      <div class="modal-actions" style="margin-top:14px">
+        <button class="btn btn-outline" id="btnDownloadErr">下载错误明细 (Excel)</button>
+        <button class="btn btn-primary" id="btnCloseErr">我知道了</button>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(mask);
+
+  mask.querySelector('#btnCloseErr').onclick = () => mask.remove();
+  mask.querySelector('#btnDownloadErr').onclick = () => downloadErrorExcel(r.errors, errorCount);
+}
+
+/* 利用 SheetJS 生成标准 Excel 错误文件 */
+function downloadErrorExcel(errors, errorCount) {
+  if (typeof XLSX === 'undefined') {
+    alert('XLSX 库未加载，无法导出 Excel。请检查网络。');
+    return;
+  }
+  
+  const data = errors.map(e => ({
+    '错误行号': e.row,
+    '错误列': e.col,
+    '错误原因': e.msg
+  }));
+
+  if (errorCount > errors.length) {
+    data.push({
+      '错误行号': '...',
+      '错误列': '...',
+      '错误原因': `由于数据过多，仅导出前 ${errors.length} 条。请分批导入修改。`
+    });
+  }
+
+  const ws = XLSX.utils.json_to_sheet(data);
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, "错误明细");
+  
+  ws['!cols'] = [{ wch: 10 }, { wch: 10 }, { wch: 50 }];
+  
+  const timeStr = new Date().toISOString().slice(0,19).replace(/[:T]/g,'');
+  XLSX.writeFile(wb, `诊断导入错误_${timeStr}.xlsx`);
+}
+
+/* ---------- 事件绑定 ---------- */
+document.querySelectorAll('.tabs button').forEach(btn => {
+  btn.addEventListener('click', async () => {
+    document.querySelectorAll('.tabs button').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    state.directionType = parseInt(btn.dataset.type);
+    state.currentDiag = null;
+    state.scenarios = [];
+    document.getElementById('workArea').style.display = 'none';
+    document.getElementById('emptyState').style.display = 'flex';
+    await loadDirections();
+  });
+});
+
+
+document.getElementById('directionSelect').addEventListener('change', async (e) => {
+  const selectedOption = e.target.options[e.target.selectedIndex];
+  const dirName = selectedOption.text;
+  const dirId = parseInt(e.target.value);
+  
+  state.currentDiag = null;
+  state.scenarios = [];
+  document.getElementById('workArea').style.display = 'none';
+  document.getElementById('emptyState').style.display = 'flex';
+  
+  // 【修复】调用 handleDirectionChange
+  await handleDirectionChange(dirId, dirName);
+});
+
+
+let searchTimer;
+document.getElementById('diagSearch').addEventListener('input', () => {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => {
+    state.currentPage = 1; // 【新增】搜索时重置回第一页
+    loadDiagnoses();
+  }, 300);
+});
+
+document.getElementById('roomSelect').addEventListener('change', () => { state.currentPage = 1; loadDiagnoses(); });
+document.getElementById('levelSelect').addEventListener('change', () => { state.currentPage = 1; loadDiagnoses(); });
+
+/* 初始化 */
+loadDirections();
+</script>
+</body>
+</html>

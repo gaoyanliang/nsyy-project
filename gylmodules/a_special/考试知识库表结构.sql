@@ -55,6 +55,16 @@ ALTER TABLE kszsk_specialty_diagnosis ADD INDEX idx_is_completed (is_completed);
 
 
 
+ALTER TABLE kszsk_specialty_diagnosis
+ADD COLUMN room_name VARCHAR(64) DEFAULT NULL COMMENT '手术室名称(仅手术方向使用)',
+ADD COLUMN op_level INT DEFAULT NULL COMMENT '手术级别(仅手术方向使用)';
+
+-- 由于同一方向下，不同手术室可能有相同的手术编码，建议将唯一索引修改为：
+ALTER TABLE kszsk_specialty_diagnosis DROP INDEX uk_direction_code;
+ALTER TABLE kszsk_specialty_diagnosis ADD UNIQUE KEY uk_dir_room_code (direction_id, room_name, diag_code);
+
+
+
 -- ---------------------------------------------------------
 -- 3. 护理场景表（需求一回写）
 -- ---------------------------------------------------------
