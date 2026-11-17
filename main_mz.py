@@ -12,6 +12,7 @@ from starlette.responses import JSONResponse
 # ---------- 第一步：先导入日志配置函数并立即执行 ----------
 from gylmodules.global_tools import setup_logging
 from gylmodules import global_config
+from outpatient_queue.asr_audio_api import audio_router
 
 # 立即配置日志（放在最前面，确保其他模块导入前生效）
 if global_config.run_in_local:
@@ -66,6 +67,18 @@ class RequestIDMiddleware(BaseHTTPMiddleware):
 
         return response
 
+def clean_asr_cache(days=3):
+    import shutil
+    from datetime import datetime as _dt, timedelta
+    from pathlib import Path
+
+    cache_root = Path(os.getenv("ASR_LOCAL_CACHE", "/tmp/ai_bingli_audio_cache"))
+    if not cache_root.exists():
+        return
+    cutoff = (_dt.now() - timedelta(days=days)).timestamp()
+    for d in cache_root.iterdir():
+        if d.is_dir() and d.stat().st_mtime < cutoff:
+            shutil.rmtree(d, ignore_errors=True)
 
 # ====================== FastAPI 应用 ======================
 # 2. 使用 lifespan 管理调度器生命周期
@@ -76,6 +89,7 @@ async def lifespan(app: FastAPI):
     # 添加任务：每 3 秒执行一次
     scheduler.add_job(pacs_indicator_data_task, 'interval', seconds=30)
     scheduler.add_job(pacs_auto_report_task, 'interval', seconds=35)
+    scheduler.add_job(clean_asr_cache, 'cron', hour=3, minute=0)
     scheduler.start()
     logger.info("调度器已启动")
     yield
@@ -107,6 +121,7 @@ async def global_exception_handler(request: Request, exc: Exception):
 
 # --------------------- 将路由注册到 app ---------------------
 app.include_router(mz_router)
+app.include_router(audio_router)
 
 # ====================== 静态文件服务（保持原路径，不加 /gyl 前缀） ======================
 # BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

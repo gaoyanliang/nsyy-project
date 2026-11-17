@@ -123,6 +123,10 @@ def alert_notice(dept_id, ward_id, msg: str) -> None:
 
     ips = [ip.decode() if isinstance(ip, bytes) else ip for ip in sites]
 
+    # 杨玉坤特殊处理：
+    if msg and '- 杨玉坤 -' in msg:
+        ips = ['192.168.15.44']
+
     futures = [_ALERT_EXECUTOR.submit(_notify_one_site, ip, msg) for ip in ips]
 
     # 不需要 as_completed，全部并行提交后统一等待
