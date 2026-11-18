@@ -1955,6 +1955,8 @@ def single_run_shift_change(json_data):
                 dept_list = ['1000406', '94103']
             if str(dept_id) == '165' or str(dept_id) == '51227':
                 dept_list = ['165', '51227']
+            if str(dept_id) == '168' or str(dept_id) == '1001100':
+                dept_list = ['168', '1001100']
             doctor_shift_change(reg_sqls, shift_classes, time_slot, dept_list, True)
         elif shift_type == 2:
             if len(dept_list) == 1 and ('1000965' in dept_list or '1001120' in dept_list):

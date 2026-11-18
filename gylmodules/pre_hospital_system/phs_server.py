@@ -15,7 +15,7 @@ def patient_registration(json_data):
     """
     operater = json_data.pop('operater', '')
     operater_id = json_data.pop('operater_id', '')
-    if not operater or operater not in ['admin', '屈元韦', '孙瑞莲', '张晓丽']:
+    if not operater or operater not in ['admin', '屈元韦', '孙瑞莲', '张晓丽', '张璐']:
         logger.info(f"操作用户不存在! 登记急救患者信息仅允许调度人员操作 {json_data}")
         raise Exception("操作用户不存在! 急救登记仅允许调度人员操作")
 
@@ -212,6 +212,7 @@ def query_patient_list(key, start_date, end_date, page_number, page_size):
         '屈元韦': 0,
         '孙瑞莲': 0,
         '张晓丽': 0,
+        '张璐': 0,
     }
 
     for item in data:
