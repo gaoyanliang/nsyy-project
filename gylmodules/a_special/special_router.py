@@ -1157,6 +1157,9 @@ def directions():
 
 @special_system.route('/diagnoses', methods=['GET', 'POST'])
 def diagnoses(*args, **kwargs):
+    user_name = request.args.get('user_name', '')
+    if user_name not in ['黄满利', 'admin', 'admin1', 'ADMIN', 'ADMIN1']:
+        return jsonify({"data": '', 'code': 20002, 'res': '权限不足,请向黄满利主任申请权限'})
     direction_id = int(request.args['direction_id'])
     keyword = request.args.get('keyword', '')
     page = int(request.args.get('page', 1))

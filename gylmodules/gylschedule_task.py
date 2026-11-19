@@ -13,8 +13,7 @@ from gylmodules import global_config
 from gylmodules.composite_appointment.ca_server import run_everyday
 from gylmodules.composite_appointment.update_doc_scheduling import do_update, update_today_doc_info
 from gylmodules.critical_value import cv_config
-from gylmodules.critical_value.critical_value import call_third_systems_obtain_data, \
-    notiaction_alert_man, query_baogao_sj
+from gylmodules.critical_value.critical_value import call_third_systems_obtain_data, query_baogao_sj
 from apscheduler.schedulers.background import BackgroundScheduler
 
 from gylmodules.critical_value.cv_manage import fetch_cv_record
@@ -167,14 +166,14 @@ def handle_timeout_cv():
     except Exception as e:
         logger.error(e)
 
-    # 使用 ThreadPoolExecutor 来并行执行
-    with concurrent.futures.ThreadPoolExecutor() as executor:
-        futures = [executor.submit(notiaction_alert_man, msg, pers_id, pers_name) for msg, pers_id, pers_name in alert_messages]
-        for future in concurrent.futures.as_completed(futures):
-            try:
-                future.result()  # 如果任务抛出异常会在此处被捕获
-            except Exception as e:
-                logger.error(f"Error during notification: {e}")
+    # # 使用 ThreadPoolExecutor 来并行执行  2026-11-19 微信接口通知的多了会有限制，李工决定不在给发起人通知
+    # with concurrent.futures.ThreadPoolExecutor() as executor:
+    #     futures = [executor.submit(notiaction_alert_man, msg, pers_id, pers_name) for msg, pers_id, pers_name in alert_messages]
+    #     for future in concurrent.futures.as_completed(futures):
+    #         try:
+    #             future.result()  # 如果任务抛出异常会在此处被捕获
+    #         except Exception as e:
+    #             logger.error(f"Error during notification: {e}")
 
     # 构建报警列表
     alert_list = []
