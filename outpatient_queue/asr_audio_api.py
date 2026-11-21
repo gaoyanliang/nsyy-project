@@ -28,8 +28,16 @@ from datetime import datetime
 from pathlib import Path
 
 import paramiko
-from fastapi import APIRouter, UploadFile, File, Request, HTTPException
+import requests
 from fastapi.responses import StreamingResponse
+from fastapi import FastAPI, Request, APIRouter, UploadFile, File, HTTPException, BackgroundTasks
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+
+import dashscope
+from dashscope.audio.asr import Transcription
+
+
 
 from gylmodules import global_config
 
@@ -366,3 +374,198 @@ async def stream_audio(b64_path: str, request: Request):
             "Content-Length": str(end - start + 1),
         },
     )
+
+
+
+#  ===========================================
+# 语音文件转文字
+# [前端] 上传音频 → 后端立即返回 task_id
+#    │
+#    ▼
+# [FastAPI] 保存文件到临时目录 → BackgroundTasks 启动识别
+#    │
+#    ▼
+# [后台任务] 调用 DashScope Transcription（本地文件路径）
+#    │
+#    ▼
+# [后台任务] 识别完成 → 删除音频文件 → 将文本写入内存字典
+#    │
+#    ▼
+# [前端] 轮询内存状态 → 拿到文本后展示
+# ===========================================
+
+# ========== 配置 ==========
+MAX_FILE_SIZE = 200 * 1024 * 1024  # 200MB
+ALLOWED_EXTS = {".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg"}
+
+DASHSCOPE_MODEL = os.getenv("DASHSCOPE_MODEL", "qwen-audio-3.1-asr-flash-filetrans")
+DASHSCOPE_API_KEY = os.getenv(
+    "DASHSCOPE_API_KEY",
+    "sk-ws-H.YXXRRLI.SYE0.MEQCIHUUxISqIVtTkDyQCWfL7UTl8lJ7K_VgF9Wl1uomQJJsAiAEE1SUaoFHoXV5q4SuMbbQ-GbGyYhyLS2T7feOkgyBsA",
+)
+dashscope.api_key = DASHSCOPE_API_KEY
+
+TASK_TTL = 600  # 内存中任务状态存活 10 分钟
+
+# ========== 内存中的任务状态 ==========
+# 结构：{ task_id: { "status": str, "text": str, "error": str, "created_at": float } }
+_tasks: dict[str, dict] = {}
+
+
+def _cleanup_expired_tasks():
+    now = time.time()
+    expired = [tid for tid, v in _tasks.items() if now - v["created_at"] > TASK_TTL]
+    for tid in expired:
+        _tasks.pop(tid, None)
+
+
+def _set_task(task_id: str, **kwargs):
+    if task_id not in _tasks:
+        _tasks[task_id] = {
+            "status": "PENDING",
+            "text": "",
+            "error": "",
+            "created_at": time.time(),
+        }
+    _tasks[task_id].update(kwargs)
+
+
+# ========== 百炼临时存储上传（内存 bytes 直接上传，不落盘） ==========
+def upload_to_bailian_temp(content: bytes, object_name: str, model_name: str, api_key: str) -> str:
+    """
+    将内存中的音频 bytes 直接上传至百炼临时存储，返回 oss:// 临时 URL。
+    文件有效期 48 小时，且必须与上传时指定的 model_name 严格绑定。
+    """
+    # 1. 获取上传凭证
+    resp = requests.get(
+        "https://dashscope.aliyuncs.com/api/v1/uploads",
+        headers={"Authorization": f"Bearer {api_key}"},
+        params={"action": "getPolicy", "model": model_name},
+        timeout=30,
+    )
+    resp.raise_for_status()
+    policy_data = resp.json()["data"]
+
+    # 2. 构造 OSS 上传表单（凭证是扁平字段，逐项填入）
+    key = f"{policy_data['upload_dir']}/{object_name}"
+    files = {
+        "OSSAccessKeyId": (None, policy_data["oss_access_key_id"]),
+        "Signature": (None, policy_data["signature"]),
+        "policy": (None, policy_data["policy"]),
+        "x-oss-object-acl": (None, policy_data["x_oss_object_acl"]),
+        "x-oss-forbid-overwrite": (None, policy_data["x_oss_forbid_overwrite"]),
+        "key": (None, key),
+        "success_action_status": (None, "200"),
+        "file": (object_name, content),
+    }
+    upload_resp = requests.post(
+        policy_data["upload_host"],
+        files=files,
+        timeout=120,
+    )
+    upload_resp.raise_for_status()
+
+    return f"oss://{key}"
+
+
+# ========== 后台任务 ==========
+def _transcribe_background(task_id: str, content: bytes, object_name: str):
+    try:
+        _set_task(task_id, status="RUNNING")
+
+        temp_url = upload_to_bailian_temp(
+            content,
+            object_name=object_name,
+            model_name=DASHSCOPE_MODEL,
+            api_key=DASHSCOPE_API_KEY,
+        )
+        logger.info("Temp URL obtained: %s", temp_url)
+
+        task = Transcription.async_call(
+            model=DASHSCOPE_MODEL,
+            file_urls=[temp_url],
+            headers={"X-DashScope-OssResourceResolve": "enable"},
+        )
+        result = Transcription.wait(task=task.output.task_id)
+
+        if result.status_code != 200:
+            raise RuntimeError(f"DashScope error: {result.status_code}")
+
+        text = _extract_text_from_filetrans(result)
+        _set_task(task_id, status="SUCCEEDED", text=text)
+        logger.info("Transcription done: task=%s, chars=%d", task_id, len(text))
+
+    except Exception:
+        logger.exception("Transcription failed: task=%s", task_id)
+        _set_task(task_id, status="FAILED", error="转写失败，请重试")
+
+
+def _extract_text_from_filetrans(result) -> str:
+    """从 filetrans 结果中提取文本。优先直接读 text，否则下载 transcription_url。"""
+    texts = []
+    output = getattr(result, "output", None)
+    results = getattr(output, "results", None) or []
+
+    for r in results:
+        text = getattr(r, "text", None) or (r.get("text") if isinstance(r, dict) else None)
+        if text:
+            texts.append(text)
+            continue
+
+        url = getattr(r, "transcription_url", None) or (
+            r.get("transcription_url") if isinstance(r, dict) else None
+        )
+        if url:
+            resp = requests.get(url, timeout=60)
+            resp.raise_for_status()
+            data = resp.json()
+            for t in data.get("transcripts", []):
+                if t.get("text"):
+                    texts.append(t["text"])
+            for s in data.get("sentences", []):
+                if s.get("text"):
+                    texts.append(s["text"])
+
+    return "".join(texts)
+
+
+# ========== API ==========
+@audio_router.post("/speech_to_text/upload")
+async def upload_audio(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...),
+):
+    _cleanup_expired_tasks()
+
+    filename = file.filename or ""
+    ext = Path(filename).suffix.lower()
+    if ext not in ALLOWED_EXTS:
+        raise HTTPException(400, f"Unsupported format: {ext}")
+
+    # 整个文件读入内存；不落盘
+    content = await file.read()
+    if not content:
+        raise HTTPException(400, "Empty file")
+    if len(content) > MAX_FILE_SIZE:
+        raise HTTPException(413, "File exceeds 200MB limit")
+
+    task_id = uuid.uuid4().hex
+    _set_task(task_id, status="PENDING")
+
+    # 对象名用 task_id + 扩展名，避免原始文件名中的特殊字符或路径注入
+    object_name = f"{task_id}{ext}"
+    background_tasks.add_task(_transcribe_background, task_id, content, object_name)
+
+    return JSONResponse(
+        status_code=202,
+        content={"task_id": task_id, "status": "PENDING"},
+    )
+
+
+@audio_router.get("/speech_to_text/status/{task_id}")
+async def get_status(task_id: str):
+    _cleanup_expired_tasks()
+    task = _tasks.get(task_id)
+    if not task:
+        return {"task_id": task_id, "status": "NOT_FOUND"}
+    return {"task_id": task_id, **task}
