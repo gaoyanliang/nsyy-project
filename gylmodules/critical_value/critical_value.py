@@ -73,7 +73,7 @@ def call_third_systems_obtain_data(type: str, param: dict):
             retry_count += 1
             if retry_count < max_retries:
                 sleep_time = retry_delay * (2 ** (retry_count - 1))  # 指数退避
-                logger.warning(f"cv call_third_systems_obtain_data 第 {retry_count}/{max_retries} 次重试... {sleep_time} 秒后重试")
+                logger.debug(f"cv call_third_systems_obtain_data 第 {retry_count}/{max_retries} 次重试... {sleep_time} 秒后重试")
                 time.sleep(sleep_time)
             else:
                 logger.error(f"cv call_third_systems_obtain_data 已达最大重试次数 {max_retries}。最后错误: {str(e)}\n")
