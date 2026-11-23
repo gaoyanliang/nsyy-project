@@ -1,0 +1,15 @@
+# 深港医疗融合模块依赖（适配 Python 3.12 服务器环境）
+# 不依赖 pydantic-settings / python-dotenv，配置由 config.py 用标准库读取
+fastapi>=0.115
+uvicorn[standard]>=0.34
+pydantic>=2.10
+PyMySQL>=1.1
+redis>=5
+PyJWT>=2.10
+bcrypt>=4
+python-multipart>=0.0.20
+paramiko>=3.5
+cryptography>=41
+websockets>=14
+openai>=1.68
+httpx>=0.28

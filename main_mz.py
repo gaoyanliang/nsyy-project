@@ -33,6 +33,9 @@ import uvicorn
 # ---------- 导入 FastAPI 应用 ----------
 from outpatient_queue.mz_server import mz_router, pacs_indicator_data_task, pacs_auto_report_task
 
+# ---------- 导入深港医疗融合模块路由（统一挂在 /mz/shm/api 下）----------
+from shm_medical.api import router as shm_medical_router
+
 
 class RequestIDMiddleware(BaseHTTPMiddleware):
     """为每个请求生成唯一的 request_id，并注入到日志中"""
@@ -122,6 +125,8 @@ async def global_exception_handler(request: Request, exc: Exception):
 # --------------------- 将路由注册到 app ---------------------
 app.include_router(mz_router)
 app.include_router(audio_router)
+# 深港医疗融合 主动健康实践基地：/mz/shm/api/auth、/mz/shm/api/voice、/mz/shm/api/report、/mz/shm/api/history
+app.include_router(shm_medical_router)
 
 # ====================== 静态文件服务（保持原路径，不加 /gyl 前缀） ======================
 # BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
