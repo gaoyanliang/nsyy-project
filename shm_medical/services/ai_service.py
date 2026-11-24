@@ -3,10 +3,11 @@
 2026 年 DeepSeek 官方 API 已支持图片理解（deepseek-flash），
 可直接把报告图片以 base64 data URL 传入 Chat Completions 完成 OCR。
 
-当前需求：只保留图片 OCR 原始文字，不做结构化解读。
+当前需求：只保留图片 OCR 原始文字，不做结构化解读；同时返回 token usage 供费用统计。
 """
 import base64
 import logging
+from dataclasses import dataclass
 
 from openai import OpenAI
 
@@ -25,7 +26,49 @@ OCR_PROMPT = """请识别这张图片中的所有文字，并原样输出。
 """
 
 
-def ocr_report(image_bytes: bytes, mime: str = "image/jpeg") -> str:
+@dataclass
+class OCRResult:
+    text: str
+    model: str
+    request_id: str
+    usage: dict
+
+
+def _as_int(value) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _extract_usage(raw_usage) -> dict:
+    """把 OpenAI/DeepSeek 的 usage 对象统一成可 JSON 序列化的 dict。"""
+    if raw_usage is None:
+        return {}
+    if hasattr(raw_usage, "model_dump"):
+        data = raw_usage.model_dump()
+    elif isinstance(raw_usage, dict):
+        data = dict(raw_usage)
+    else:
+        data = {
+            "prompt_tokens": getattr(raw_usage, "prompt_tokens", 0),
+            "completion_tokens": getattr(raw_usage, "completion_tokens", 0),
+            "total_tokens": getattr(raw_usage, "total_tokens", 0),
+            "prompt_cache_hit_tokens": getattr(raw_usage, "prompt_cache_hit_tokens", 0),
+            "prompt_cache_miss_tokens": getattr(raw_usage, "prompt_cache_miss_tokens", 0),
+        }
+
+    data["prompt_tokens"] = _as_int(data.get("prompt_tokens"))
+    data["completion_tokens"] = _as_int(data.get("completion_tokens"))
+    data["total_tokens"] = _as_int(data.get("total_tokens")) or (
+        data["prompt_tokens"] + data["completion_tokens"]
+    )
+    data["prompt_cache_hit_tokens"] = _as_int(data.get("prompt_cache_hit_tokens"))
+    data["prompt_cache_miss_tokens"] = _as_int(data.get("prompt_cache_miss_tokens"))
+    return data
+
+
+def ocr_report(image_bytes: bytes, mime: str = "image/jpeg") -> OCRResult:
     """调用 DeepSeek 视觉模型提取报告图片中的原始文字。
 
     失败时抛出 RuntimeError（HTTP 层转为 502），调用方负责落库错误处理。
@@ -60,6 +103,8 @@ def ocr_report(image_bytes: bytes, mime: str = "image/jpeg") -> str:
         temperature=0.0,
     )
     content = (resp.choices[0].message.content or "").strip()
+    logger.debug("AI 识别结果：%r", content)
+    logger.debug("AI 返回：%r", resp)
     # 去掉模型偶尔套上的 markdown 代码块围栏
     if content.startswith("```"):
         lines = content.splitlines()
@@ -70,4 +115,10 @@ def ocr_report(image_bytes: bytes, mime: str = "image/jpeg") -> str:
         content = "\n".join(lines).strip()
     if not content:
         raise RuntimeError("AI 未返回任何识别内容")
-    return content
+
+    return OCRResult(
+        text=content,
+        model=getattr(resp, "model", "") or settings.DEEPSEEK_MODEL,
+        request_id=getattr(resp, "id", "") or "",
+        usage=_extract_usage(getattr(resp, "usage", None)),
+    )

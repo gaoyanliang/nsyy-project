@@ -103,6 +103,18 @@ def main():
                     print(f"✅ 表 {table} 已补 deleted_at 字段")
                 else:
                     print(f"   表 {table} 已有 deleted_at 字段")
+
+            # 4) 语音表补 asr_session_id：用于把会话产生的 ASR 费用回填到语音记录
+            cur.execute("SHOW COLUMNS FROM `shm_voice_record` LIKE 'asr_session_id'")
+            if not cur.fetchone():
+                cur.execute(
+                    "ALTER TABLE `shm_voice_record` ADD COLUMN asr_session_id VARCHAR(64) DEFAULT NULL "
+                    "COMMENT '实时语音会话 ID，用于关联 ASR 费用' AFTER created_by, "
+                    "ADD KEY idx_asr_session (comp_name, asr_session_id)"
+                )
+                print("✅ 表 shm_voice_record 已补 asr_session_id 字段")
+            else:
+                print("   表 shm_voice_record 已有 asr_session_id 字段")
     finally:
         conn.close()
 

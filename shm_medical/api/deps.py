@@ -3,8 +3,13 @@ from typing import Optional
 
 from fastapi import Depends, HTTPException, Header
 
+from ..config import settings
 from ..database import db
 from ..security import decode_access_token
+
+
+def is_admin_user(username: str) -> bool:
+    return (username or "").strip().lower() in settings.admin_usernames
 
 
 def _user_out(row: dict) -> dict:
@@ -15,6 +20,7 @@ def _user_out(row: dict) -> dict:
         "comp_name": row["comp_name"],
         "location": row.get("location"),
         "mobile": row.get("mobile"),
+        "is_admin": is_admin_user(row.get("username", "")),
         "created_at": row.get("created_at"),
     }
 

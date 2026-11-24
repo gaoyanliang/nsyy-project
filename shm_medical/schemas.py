@@ -30,6 +30,7 @@ class UserOut(BaseModel):
     comp_name: str
     location: Optional[str] = None
     mobile: Optional[str] = None
+    is_admin: bool = False
     created_at: Optional[datetime] = None
 
 

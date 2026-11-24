@@ -1,6 +1,7 @@
 """历史记录：语音 / 报告分页查询，按客户姓名、身份证号、关键词筛选，公司隔离。"""
 import json
 import logging
+from decimal import Decimal
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query, HTTPException
@@ -17,23 +18,39 @@ router = APIRouter(prefix="/history", tags=["历史记录"])
 
 
 def _paginate(table: str, comp: str, customer_name: str, id_card: str,
-              page: int, page_size: int, extra_columns: str = "") -> dict:
-    where = ["comp_name = %s", "deleted_at IS NULL"]
+              page: int, page_size: int, biz_type: str) -> dict:
+    where = ["r.comp_name = %s", "r.deleted_at IS NULL"]
     params = [comp]
     if customer_name:
-        where.append("customer_name LIKE %s")
+        where.append("r.customer_name LIKE %s")
         params.append(f"%{customer_name}%")
     if id_card:
-        where.append("id_card = %s")
+        where.append("r.id_card = %s")
         params.append(id_card)
     wsql = " AND ".join(where)
 
-    total = db.query_one(f"SELECT COUNT(*) AS cnt FROM {table} WHERE {wsql}", tuple(params))["cnt"]
-    cols = "*" + (f", {extra_columns}" if extra_columns else "")
+    total = db.query_one(
+        f"SELECT COUNT(*) AS cnt FROM {table} r WHERE {wsql}", tuple(params)
+    )["cnt"]
     offset = (page - 1) * page_size
     rows = db.query_all(
-        f"SELECT {cols} FROM {table} WHERE {wsql} ORDER BY created_at DESC LIMIT %s OFFSET %s",
-        tuple(params) + (page_size, offset),
+        f"""SELECT r.*,
+                   u.id AS cost_usage_id,
+                   u.amount AS cost_amount,
+                   u.currency AS cost_currency,
+                   u.usage_type AS cost_usage_type
+            FROM {table} r
+            LEFT JOIN (
+                SELECT biz_id, MAX(id) AS usage_id
+                FROM shm_api_usage
+                WHERE biz_type=%s
+                GROUP BY biz_id
+            ) latest ON latest.biz_id = r.id
+            LEFT JOIN shm_api_usage u ON u.id = latest.usage_id
+            WHERE {wsql}
+            ORDER BY r.created_at DESC
+            LIMIT %s OFFSET %s""",
+        (biz_type,) + tuple(params) + (page_size, offset),
     )
     items = []
     for r in rows:
@@ -45,6 +62,12 @@ def _paginate(table: str, comp: str, customer_name: str, id_card: str,
                 d["abnormal_items"] = json.loads(d.get("abnormal_items") or "[]")
             except Exception:
                 d["abnormal_items"] = []
+        # 未结算（会话还没结束）时不返回 0，避免前端显示成“费用 0 元”
+        if d.get("cost_usage_id") is None or d.get("cost_amount") is None:
+            d["cost_amount"] = None
+        else:
+            d["cost_amount"] = f"{Decimal(str(d['cost_amount'])):.8f}"
+        d["cost_currency"] = d.get("cost_currency") or "CNY"
         items.append(d)
     return {"total": total, "page": page, "page_size": page_size, "items": items}
 
@@ -57,7 +80,10 @@ def voice_history(
     page_size: int = Query(10, ge=1, le=100),
     current_user: dict = Depends(get_current_user),
 ):
-    return _paginate("shm_voice_record", current_user["comp_name"], customer_name or "", id_card or "", page, page_size)
+    return _paginate(
+        "shm_voice_record", current_user["comp_name"],
+        customer_name or "", id_card or "", page, page_size, "voice",
+    )
 
 
 @router.get("/report", summary="报告 OCR 文字历史")
@@ -68,7 +94,10 @@ def report_history(
     page_size: int = Query(10, ge=1, le=100),
     current_user: dict = Depends(get_current_user),
 ):
-    return _paginate("shm_report_record", current_user["comp_name"], customer_name or "", id_card or "", page, page_size)
+    return _paginate(
+        "shm_report_record", current_user["comp_name"],
+        customer_name or "", id_card or "", page, page_size, "report",
+    )
 
 
 @router.delete("/voice/{record_id}", summary="软删除语音记录")

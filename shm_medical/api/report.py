@@ -8,10 +8,12 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException
 from fastapi.responses import FileResponse, Response
 
+from ..config import settings
 from ..database import db
 from ..security import validate_id_card_detail, mask_id_card
 from ..storage import get_storage
 from ..services.ai_service import ocr_report
+from ..services.usage_service import record_deepseek_usage
 from .deps import get_current_user
 
 logger = logging.getLogger(__name__)
@@ -74,7 +76,13 @@ async def interpret(
         return {"from_cache": True, "record": _row_to_dict(cached)}
 
     # 2) 未命中：先存文件，再调 DeepSeek 解读
-    key = get_storage().save(data, "report", name)
+    #    存储故障不应阻塞 OCR：存文件失败时降级为不保存原图（file_key 落空），
+    #    识别文字、费用记录仍正常写入。
+    try:
+        key = get_storage().save(data, "report", name)
+    except Exception as e:
+        logger.exception("保存报告原图失败，继续执行 OCR：%s", e)
+        key = ""
     mime = _MIME_FALLBACK.get(ext, "image/jpeg")
 
     customer = db.query_one(
@@ -83,7 +91,7 @@ async def interpret(
     customer_id = customer["id"] if customer else None
 
     try:
-        raw_text = ocr_report(data, mime)
+        result = ocr_report(data, mime)
     except Exception as e:
         logger.exception("DeepSeek 报告 OCR 失败")
         # 失败也落一条记录，便于重试（下次同 MD5 命中 status!=1 会重新解读）
@@ -94,6 +102,15 @@ async def interpret(
                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,2,%s,%s)""",
             (comp, customer_id, customer_name, id_card, file_md5, key, name, len(data),
              str(e)[:500], current_user["pers_id"]),
+        )
+        record_deepseek_usage(
+            comp_name=comp,
+            pers_id=current_user["pers_id"],
+            model=settings.DEEPSEEK_MODEL,
+            usage={},
+            biz_type="report",
+            status=2,
+            error_msg=str(e),
         )
         raise HTTPException(status_code=502, detail=f"AI OCR 识别失败：{e}")
 
@@ -110,9 +127,23 @@ async def interpret(
            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,1,%s,%s)""",
         (
             comp, customer_id, customer_name, id_card, file_md5, key, name, len(data),
-            raw_text, current_user["pers_id"],
+            result.text, current_user["pers_id"],
         ),
     )
+    try:
+        amount = record_deepseek_usage(
+            comp_name=comp,
+            pers_id=current_user["pers_id"],
+            model=result.model,
+            usage=result.usage,
+            request_id=result.request_id,
+            biz_type="report",
+            biz_id=last_id,
+        )
+        logger.info("DeepSeek OCR 费用：%.8f %s", amount, settings.USAGE_CURRENCY)
+    except Exception:
+        logger.exception("保存 DeepSeek OCR 费用失败")
+
     row = db.query_one("SELECT * FROM shm_report_record WHERE id=%s", (last_id,))
     return {"from_cache": False, "record": _row_to_dict(row)}
 
@@ -136,7 +167,13 @@ def report_image(record_id: int, current_user: dict = Depends(get_current_user))
     )
     if not row:
         raise HTTPException(status_code=404, detail="记录不存在")
-    path = get_storage().get_path(row["file_key"])
+    if not (row.get("file_key") or "").strip():
+        raise HTTPException(status_code=404, detail="报告原图未保存")
+    try:
+        path = get_storage().get_path(row["file_key"])
+    except Exception as e:
+        logger.exception("读取报告原图失败")
+        raise HTTPException(status_code=503, detail="文件存储暂不可用，请稍后重试") from e
     mime, _ = mimetypes.guess_type(row["file_name"] or "")
     return FileResponse(path, media_type=mime or "image/jpeg", filename=row["file_name"])
 

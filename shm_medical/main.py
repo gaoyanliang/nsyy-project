@@ -8,7 +8,7 @@ from fastapi.responses import JSONResponse
 
 from .config import settings
 from .storage import get_storage
-from .api import auth, voice, report, history
+from .api import auth, voice, report, history, usage
 
 logging.basicConfig(
     level=logging.INFO,
@@ -54,6 +54,7 @@ app.include_router(auth.router, prefix=settings.API_PREFIX)
 app.include_router(voice.router, prefix=settings.API_PREFIX)
 app.include_router(report.router, prefix=settings.API_PREFIX)
 app.include_router(history.router, prefix=settings.API_PREFIX)
+app.include_router(usage.router, prefix=settings.API_PREFIX)
 
 
 if __name__ == "__main__":

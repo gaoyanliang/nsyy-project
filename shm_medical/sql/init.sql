@@ -49,12 +49,14 @@ CREATE TABLE IF NOT EXISTS shm_voice_record (
     audio_name       VARCHAR(255) DEFAULT NULL COMMENT '录音原始文件名',
     duration_seconds INT          NOT NULL DEFAULT 0,
     created_by       VARCHAR(32)  DEFAULT NULL COMMENT '操作人 pers_id',
+    asr_session_id   VARCHAR(64)  DEFAULT NULL COMMENT '实时语音会话 ID，用于关联 ASR 费用',
     created_at       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     deleted_at       DATETIME     DEFAULT NULL COMMENT '软删除时间，NULL 表示未删除',
     PRIMARY KEY (id),
     KEY idx_comp (comp_name),
     KEY idx_customer (comp_name, id_card),
     KEY idx_created (created_at),
+    KEY idx_asr_session (comp_name, asr_session_id),
     KEY idx_deleted (deleted_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='语音录入记录表';
 
@@ -88,9 +90,38 @@ CREATE TABLE IF NOT EXISTS shm_report_record (
     KEY idx_deleted (deleted_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='检查检验报告解读记录表';
 
+-- API 调用费用记录表（DeepSeek token / 实时语音时长）
+CREATE TABLE IF NOT EXISTS shm_api_usage (
+    id               BIGINT       NOT NULL AUTO_INCREMENT,
+    comp_name        VARCHAR(128) NOT NULL COMMENT '所属公司',
+    pers_id          VARCHAR(32)  DEFAULT NULL COMMENT '操作人 pers_id',
+    usage_type       VARCHAR(32)  NOT NULL COMMENT 'deepseek_ocr / asr_realtime',
+    biz_type         VARCHAR(32)  DEFAULT NULL COMMENT 'report / voice_session',
+    biz_id           BIGINT       DEFAULT NULL COMMENT '业务记录ID（可为空）',
+    model            VARCHAR(64)  DEFAULT NULL COMMENT '模型名',
+    request_id       VARCHAR(64)  DEFAULT NULL COMMENT '上游请求ID',
+    input_tokens     INT          NOT NULL DEFAULT 0,
+    output_tokens    INT          NOT NULL DEFAULT 0,
+    total_tokens     INT          NOT NULL DEFAULT 0,
+    cache_hit_tokens INT          NOT NULL DEFAULT 0,
+    audio_seconds    DECIMAL(10,2) NOT NULL DEFAULT 0 COMMENT '音频秒数',
+    unit_price       DECIMAL(16,8) NOT NULL DEFAULT 0 COMMENT '单价（token 计费为0；历史按秒计费保留）',
+    amount           DECIMAL(16,8) NOT NULL DEFAULT 0 COMMENT '本次费用',
+    currency         VARCHAR(8)   NOT NULL DEFAULT 'CNY',
+    status           TINYINT(1)   NOT NULL DEFAULT 1 COMMENT '1成功 2失败',
+    error_msg        VARCHAR(512) DEFAULT NULL,
+    raw_usage        TEXT         COMMENT '原始 usage / 计价详情 JSON',
+    created_at       DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    KEY idx_comp_created (comp_name, created_at),
+    KEY idx_type_created (usage_type, created_at),
+    KEY idx_biz (biz_type, biz_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='API 调用费用记录表';
+
 -- ============================================================
 -- 已有数据库升级（如果表已存在但缺 deleted_at 字段，手动执行以下语句）
 -- ALTER TABLE shm_voice_record  ADD COLUMN deleted_at DATETIME DEFAULT NULL COMMENT '软删除时间' AFTER created_at, ADD KEY idx_deleted (deleted_at);
 -- ALTER TABLE shm_report_record ADD COLUMN deleted_at DATETIME DEFAULT NULL COMMENT '软删除时间' AFTER created_at, ADD KEY idx_deleted (deleted_at);
+-- ALTER TABLE shm_voice_record  ADD COLUMN asr_session_id VARCHAR(64) DEFAULT NULL COMMENT '实时语音会话 ID，用于关联 ASR 费用' AFTER created_by, ADD KEY idx_asr_session (comp_name, asr_session_id);
 -- 说明：软删除后同一份报告（相同 MD5）可重新上传，不会被旧记录的去重挡住。
 -- ============================================================
