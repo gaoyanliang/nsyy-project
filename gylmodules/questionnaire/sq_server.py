@@ -1064,7 +1064,7 @@ def call_aichat(id, zhusu, xianbingshi, jiwangshi, tigejiancha):
     # update_sql = f"UPDATE nsyy_gyl.sq_surveys_detail set ai_result1 = '{data.get('data')}' where id = {id}"
     # db.execute(update_sql, need_commit=True)
     del db
-    logger.info(f'调用 ai api 耗时：{time.time() - start_time} s {id}')
+    logger.debug(f'调用 ai api 耗时：{time.time() - start_time} s {id}')
 
 
 def fetch_ai_result():

@@ -1924,7 +1924,7 @@ def query_pacs_sqdid(cv_id):
             cursor.close()
         if conn:
             conn.close()
-    logger.info(f"从 PACS 危机值视图中成功查询到申请单号: {cv_id} {shenqingdanid}")
+    logger.debug(f"从 PACS 危机值视图中成功查询到申请单号: {cv_id} {shenqingdanid}")
     return shenqingdanid
 
 
