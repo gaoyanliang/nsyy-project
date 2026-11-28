@@ -327,15 +327,19 @@ class DbUtil:
     #  读操作
     # ============================================================
 
-    def query_one(self, sql, args=None, print_log=True):
-        """查询单条，返回 dict 或 None。"""
-        return self._query_with_retry(sql, args, fetch_one=True, print_log=print_log)
+    def query_one(self, sql, args=None, print_log=True, strict=False):
+        """查询单条，返回 dict 或 None。strict=True 时失败抛 DbError 而非返回 None。"""
+        return self._query_with_retry(sql, args, fetch_one=True, print_log=print_log, strict=strict)
 
-    def query_all(self, sql, args=None, print_log=True):
-        """查询多条，返回 tuple[dict]。"""
-        return self._query_with_retry(sql, args, fetch_one=False, print_log=print_log)
+    def query_all(self, sql, args=None, print_log=True, strict=False):
+        """查询多条，返回 tuple[dict]。strict=True 时失败抛 DbError 而非返回 ()。"""
+        return self._query_with_retry(sql, args, fetch_one=False, print_log=print_log, strict=strict)
 
-    def _query_with_retry(self, sql, args, fetch_one, print_log):
+    def _query_with_retry(self, sql, args, fetch_one, print_log, strict=False):
+        """
+        strict=False（默认，兼容旧调用）: 失败返回 None/()，调用方需自行判空。
+        strict=True（写路径/需区分"真空"与"查询失败"的场景）: 失败抛 DbError。
+        """
         for attempt in range(self.max_retries + 1):
             try:
                 self._ensure_connection()
@@ -362,6 +366,8 @@ class DbUtil:
                         logger.warning("查询失败（不可重试）: %s, SQL: %s", e, sql[:200])
                     else:
                         logger.debug("查询失败: %s", e)
+                    if strict:
+                        raise DbError(f"查询失败（不可重试）: {e}") from e
                     return None if fetch_one else ()
 
                 if attempt < self.max_retries:
@@ -376,8 +382,12 @@ class DbUtil:
                     continue
 
                 logger.error("查询最终失败: %s, SQL: %s", e, sql[:200])
+                if strict:
+                    raise DbError(f"查询最终失败: {e}") from e
                 return None if fetch_one else ()
 
+        if strict:
+            raise DbError("查询失败：重试循环异常退出")
         return None if fetch_one else ()
 
     # ============================================================

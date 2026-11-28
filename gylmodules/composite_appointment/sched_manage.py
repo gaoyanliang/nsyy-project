@@ -1,4 +1,5 @@
 import json
+import logging
 from datetime import datetime, timedelta
 
 import redis
@@ -14,6 +15,8 @@ from itertools import groupby
 
 pool = redis.ConnectionPool(host=global_config.REDIS_HOST, port=global_config.REDIS_PORT,
                             db=global_config.REDIS_DB, decode_responses=True, protocol=2)
+
+logger = logging.getLogger(__name__)
 
 
 def data_list(query_by, online: int = 0):
@@ -101,82 +104,127 @@ def get_schedule(start_date, end_date, query_by, pid, rid: int = 45):
     return ret_data
 
 
-def copy_schedule(source_date, target_date, pid, did, rid, copy_by: str = 'doctor'):
+def copy_schedule(source_date, target_date, pid, did, rid, copy_by: str = 'doctor',
+                  fill_missing: bool = False):
     """
-    复制排班 支持按周复制，按月复制
+    复制排班，支持按周复制、按月复制。
     copy_schedule('2024-03-04', '2024-03-11')
     copy_schedule('2024-03', '2024-04')
-    :param source_date:
-    :param target_date:
-    :param pid:
-    :param did:
-    :param rid:
-    :param copy_by:
-    :return:
+
+    :param source_date: 源周期，'YYYY-MM-DD'（周）或 'YYYY-MM'（月）
+    :param target_date: 目标周期，格式与 source_date 一致
+    :param pid: 项目过滤（仅按诊室复制有效）
+    :param did: 医生过滤
+    :param rid: 诊室过滤（仅按诊室复制有效）
+    :param copy_by: 'doctor' 按医生复制，其他值按诊室复制
+    :param fill_missing: True=幂等补缺，仅插入目标周期缺失的排班，不因目标已有记录而报错
+    :return: 实际写入条数
     """
     if len(source_date) != len(target_date):
         raise Exception("日期格式不正确", source_date, target_date)
+
+    is_month = len(source_date) == 7
+    is_week = len(source_date) == 10
+    if not (is_month or is_week):
+        raise Exception("日期格式不正确", source_date, target_date)
+
     try:
-        if len(source_date) == 7:
-            # 按月复制
+        if is_month:
             source_start = datetime.strptime(source_date, "%Y-%m").date()
+            target_start = datetime.strptime(target_date, "%Y-%m").date()
             source_end = source_start + relativedelta(months=1) - timedelta(days=1)
-
-            diff = (datetime.strptime(target_date, "%Y-%m").year - source_start.year) * 12 + (
-                    datetime.strptime(target_date, "%Y-%m").month - source_start.month)
-            date_sql = f"DATE_FORMAT(shift_date, '%Y-%m') >= '{target_date}' and shift_date " \
-                       f" < '{datetime.strptime(target_date, '%Y-%m').date() + relativedelta(months=1)}'"
-        elif len(source_date) == 10:
-            # 按周复制
-            source_start = datetime.strptime(source_date, "%Y-%m-%d").date()
-            source_end = source_start + timedelta(days=6)
-
-            diff = (datetime.strptime(target_date, "%Y-%m-%d").date() - source_start).days
-            date_sql = f"shift_date >= '{target_date}' and shift_date < " \
-                       f"'{datetime.strptime(target_date, '%Y-%m-%d').date() + timedelta(days=7)}'"
+            target_end = target_start + relativedelta(months=1)
+            diff = (target_start.year - source_start.year) * 12 + (target_start.month - source_start.month)
+            delta = relativedelta(months=diff)
         else:
-            raise Exception("日期格式不正确", source_date, target_date)
+            source_start = datetime.strptime(source_date, "%Y-%m-%d").date()
+            target_start = datetime.strptime(target_date, "%Y-%m-%d").date()
+            source_end = source_start + timedelta(days=6)
+            target_end = target_start + timedelta(days=7)
+            diff = (target_start - source_start).days
+            delta = timedelta(days=diff)
 
+        target_range_sql = f"shift_date >= '{target_start}' AND shift_date < '{target_end}'"
+
+        by_doctor = copy_by == 'doctor'
+        # 统一使用别名 s：医生表不含 rid/pid，避免手动复制时拼出无效列
         condition_sql = ""
-        condition_sql = condition_sql + f" AND s.did = {int(did)}" if did else ""
-        condition_sql = condition_sql + f" AND s.rid = {int(rid)}" if rid else ""
-        condition_sql = condition_sql + f" AND s.pid = {int(pid)}" if pid else ""
+        if did:
+            condition_sql += f" AND s.did = {int(did)}"
+        if not by_doctor:
+            if rid:
+                condition_sql += f" AND s.rid = {int(rid)}"
+            if pid:
+                condition_sql += f" AND s.pid = {int(pid)}"
 
-        table_name = "nsyy_gyl.appt_schedules" if copy_by != 'doctor' else "nsyy_gyl.appt_schedules_doctor"
+        table_name = "nsyy_gyl.appt_schedules_doctor" if by_doctor else "nsyy_gyl.appt_schedules"
+
         with DbUtil(global_config.DB_HOST, global_config.DB_USERNAME, global_config.DB_PASSWORD,
                     global_config.DB_DATABASE_GYL) as db:
-            # 要复制的排班日期后面 不能有排班记录
-            query_sql = f"""select 1 from {table_name} s WHERE {date_sql} {condition_sql} """
-            if db.query_all(query_sql):
-                raise Exception("目标日期后有排班记录，请先删除")
+            # 严格模式：目标周期已有排班则拒绝，避免覆盖人工调整
+            if not fill_missing:
+                check_sql = f"SELECT 1 FROM {table_name} s WHERE {target_range_sql} {condition_sql} LIMIT 1"
+                if db.query_all(check_sql, strict=True):
+                    raise Exception("目标日期已有排班记录，请先删除")
 
-            # 获取源排班
-            query_sql = f"""select did, rid, pid, shift_date, shift_type, status FROM nsyy_gyl.appt_schedules s
-                                       WHERE shift_date BETWEEN '{source_start}' AND '{source_end}' {condition_sql}"""
-            if copy_by == 'doctor':
-                query_sql = f"""select ds.did, ds.shift_date, ds.shift_type, ds.status 
-                FROM nsyy_gyl.appt_schedules_doctor ds left join nsyy_gyl.appt_schedules s on ds.did = s.did
-                WHERE ds.shift_date BETWEEN '{source_start}' AND '{source_end}' {condition_sql}"""
-            source_schedules = db.query_all(query_sql)
-
-            new_schedules = []
-            # 批量插入（忽略冲突）
-            if copy_by != 'doctor':
-                for s in source_schedules:
-                    new_date = s.get('shift_date') + (timedelta(days=diff)
-                                                      if len(source_date) == 10 else relativedelta(months=diff))
-                    new_schedules.append((s.get('did'), s.get('rid'), s.get('pid'), new_date,
-                                          s.get('shift_type'), s.get('status')))
-                insert_sql = """INSERT IGNORE INTO nsyy_gyl.appt_schedules (did, rid, pid, shift_date, shift_type, status)
-                                VALUES (%s, %s, %s, %s, %s, %s)"""
+            # 源排班：单表查询，不再跨表 LEFT JOIN（JOIN 会按历史排班行数放大结果集）
+            if by_doctor:
+                source_sql = f"""SELECT s.did, s.shift_date, s.shift_type, s.status
+                                 FROM {table_name} s
+                                 WHERE s.shift_date BETWEEN '{source_start}' AND '{source_end}' {condition_sql}"""
             else:
-                for s in source_schedules:
-                    new_date = s.get('shift_date') + (timedelta(days=diff)
-                                                      if len(source_date) == 10 else relativedelta(months=diff))
-                    new_schedules.append((s.get('did'), new_date, s.get('shift_type'), s.get('status')))
-                insert_sql = """INSERT IGNORE INTO nsyy_gyl.appt_schedules_doctor (did, shift_date, shift_type, status)
-                                            VALUES (%s, %s, %s, %s)"""
-            db.execute_many(insert_sql, new_schedules, need_commit=True)
+                source_sql = f"""SELECT s.did, s.rid, s.pid, s.shift_date, s.shift_type, s.status
+                                 FROM {table_name} s
+                                 WHERE s.shift_date BETWEEN '{source_start}' AND '{source_end}' {condition_sql}"""
+            # strict=True：查询失败抛 DbError，避免把"查询失败"误当成"源周期无排班"
+            source_schedules = db.query_all(source_sql, strict=True)
+            if not source_schedules:
+                logger.warning("复制排班：源周期无排班 %s ~ %s, copy_by=%s", source_start, source_end, copy_by)
+                return 0
+
+            # 补缺模式：读取目标周期已存在的键，只插入缺失部分
+            existing_keys = set()
+            if fill_missing:
+                if by_doctor:
+                    exist_sql = f"""SELECT s.did, s.shift_date, s.shift_type FROM {table_name} s
+                                    WHERE {target_range_sql} {condition_sql}"""
+                else:
+                    exist_sql = f"""SELECT s.rid, s.shift_date, s.shift_type FROM {table_name} s
+                                    WHERE {target_range_sql} {condition_sql}"""
+                # strict=True：补缺判断依赖此结果，查询失败必须中断，否则会重复写入并空转自增
+                existing = db.query_all(exist_sql, strict=True)
+                existing_keys = {(r['did'] if by_doctor else r['rid'], r['shift_date'], r['shift_type'])
+                                 for r in existing}
+
+            new_schedules, seen = [], set()
+            for s in source_schedules:
+                new_date = s['shift_date'] + delta
+                key = (s['did'] if by_doctor else s['rid'], new_date, s['shift_type'])
+                if key in existing_keys or key in seen:
+                    continue
+                seen.add(key)
+                if by_doctor:
+                    new_schedules.append((s['did'], new_date, s['shift_type'], s['status']))
+                else:
+                    new_schedules.append((s['did'], s['rid'], s['pid'], new_date,
+                                          s['shift_type'], s['status']))
+
+            if not new_schedules:
+                logger.info("复制排班：目标周期已完整 %s ~ %s, copy_by=%s", target_start, target_end, copy_by)
+                return 0
+
+            if by_doctor:
+                insert_sql = """INSERT IGNORE INTO nsyy_gyl.appt_schedules_doctor
+                                (did, shift_date, shift_type, status) VALUES (%s, %s, %s, %s)"""
+            else:
+                insert_sql = """INSERT IGNORE INTO nsyy_gyl.appt_schedules
+                                (did, rid, pid, shift_date, shift_type, status) VALUES (%s, %s, %s, %s, %s, %s)"""
+            result = db.execute_many(insert_sql, new_schedules, need_commit=True)
+            if result == -1:
+                raise Exception("写入排班失败")
+            logger.info("复制排班完成 copy_by=%s, 源=%s~%s, 目标=%s~%s, 写入 %d 条",
+                        copy_by, source_start, source_end, target_start, target_end, len(new_schedules))
+            return len(new_schedules)
     except Exception as e:
         raise e
 
@@ -229,16 +277,27 @@ def create_doctor_schedule(did, start_date, end_date):
             # 增加一天
             current_date += timedelta(days=1)
 
-        # 批量插入
+        # 只插入缺失记录：ON DUPLICATE KEY UPDATE 在重复键上仍会消耗自增值，
+        # 用「先查已存在键」的方式避免自增空转（与 copy_schedule 补缺模式一致）
         with DbUtil(global_config.DB_HOST, global_config.DB_USERNAME, global_config.DB_PASSWORD,
                     global_config.DB_DATABASE_GYL) as db:
-            insert_sql = """
-                INSERT INTO nsyy_gyl.appt_schedules_doctor (did, shift_date, shift_type, status)
-                VALUES (%s, %s, %s, %s)
-                ON DUPLICATE KEY UPDATE did = VALUES(did), shift_date = VALUES(shift_date),
-                shift_type = VALUES(shift_type), status = VALUES(status)
-            """
-            db.execute_many(insert_sql, doc_s_data, need_commit=True)
+            exist = db.query_all(f"""
+                SELECT shift_date, shift_type FROM nsyy_gyl.appt_schedules_doctor
+                WHERE did = {int(did)} AND shift_date BETWEEN '{start_date}' AND '{end_date}'
+            """, strict=True)
+            # DB 返回 date 对象，需转成字符串再与 doc_s_data 的字符串日期比对
+            existing_keys = {(r['shift_date'].strftime('%Y-%m-%d'), r['shift_type']) for r in exist}
+            missing = [row for row in doc_s_data if (row[1], row[2]) not in existing_keys]
+
+            if not missing:
+                logger.info("新增医生排班：区间内已全部存在，跳过 did=%s %s~%s", did, start_date, end_date)
+                return
+
+            insert_sql = """INSERT INTO nsyy_gyl.appt_schedules_doctor
+                            (did, shift_date, shift_type, status) VALUES (%s, %s, %s, %s)"""
+            result = db.execute_many(insert_sql, missing, need_commit=True)
+            if result == -1:
+                raise Exception("新增医生排班写入失败")
     except Exception as e:
         raise Exception('新增医生排班记录异常', e)
 

@@ -31,7 +31,7 @@ TABLES_TO_BACKUP = ["app_token_info", "app_version",
                     "alert_fail_log", "cv_info", "cv_site", "cv_template", "cv_timeout",
                     # 综合预约表
                     "appt_doctor", "appt_doctor_advice", "appt_project", "appt_record", "appt_room",
-                    "appt_schedules", "appt_schedules_doctor", "appt_schedules_doctor",
+                    "appt_schedules", "appt_schedules_doctor",
                     # 眼科医院
                     "ehp_medical_record_detail", "ehp_medical_record_list", "ehp_reports",
                     # 高压氧

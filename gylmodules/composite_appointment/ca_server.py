@@ -16,7 +16,7 @@ from gylmodules.composite_appointment.appt_config import \
     APPT_SIGN_IN_NUM_KEY, APPT_PROJECTS_KEY, APPT_REMAINING_RESERVATION_QUANTITY_KEY, \
     APPT_DOCTORS_KEY, APPT_EXECUTION_DEPT_INFO_KEY, APPT_ROOMS_KEY, \
     APPT_DAILY_AUTO_REG_RECORD_KEY, APPT_DOCTORS_BY_NAME_KEY, \
-    APPT_ROOMS_BY_PROJ_KEY
+    APPT_ROOMS_BY_PROJ_KEY, APPT_AUTO_COPY_SCHEDULE_KEY
 
 pool = redis.ConnectionPool(host=global_config.REDIS_HOST, port=global_config.REDIS_PORT,
                             db=global_config.REDIS_DB, decode_responses=True, protocol=2)
@@ -1519,10 +1519,14 @@ def query_proj_info(type: int):
 def query_docs_in_the_same_project(pid):
     db = DbUtil(global_config.DB_HOST, global_config.DB_USERNAME, global_config.DB_PASSWORD,
                 global_config.DB_DATABASE_GYL)
+    # 只取近 30 天 + 未来排班涉及的医生，避免全表扫描历史排班。
+    # 配合线上 idx_pid_date(pid, shift_date) 索引使用。
+    min_date = (datetime.now().date() - timedelta(days=30)).strftime('%Y-%m-%d')
     query_sql = f"""
-        select * from nsyy_gyl.appt_doctor where id in 
-        (select did from nsyy_gyl.appt_schedules where pid = {int(pid)} group by did order by did)
-        and his_status = 1
+        select distinct d.* from nsyy_gyl.appt_doctor d
+        join nsyy_gyl.appt_schedules s on s.did = d.id
+        where s.pid = {int(pid)} and s.shift_date >= '{min_date}' and d.his_status = 1
+        order by d.id
     """
     docs = db.query_all(query_sql)
     del db
@@ -2045,10 +2049,12 @@ def cache_proj_7day_schedule(proj, all_schedule=None):
 
 
 def run_everyday():
+    start_time = time.time()
+    # 自动复制排班：内部已隔离异常，失败不影响后续缓存刷新
+    auto_copy_schedule()
+
+    # 缓存刷新独立事务，失败只影响本阶段
     try:
-        start_time = time.time()
-        # 自动复制排班
-        auto_copy_schedule()
         # 第一阶段：加载静态数据
         load_data_into_cache()
         # 第二阶段：处理动态数据
@@ -2115,36 +2121,76 @@ def run_everyday():
 
 
 def auto_copy_schedule():
-    # 下一周的周一
-    today = datetime.today()
-    next_week_start = today + timedelta(days=(7 - today.weekday()))
+    """
+    自动把本周排班复制到下周（医生维度 + 诊室维度）。
 
-    # 本周的周一
-    days_since_monday = today.weekday()
-    cur_week_start = today - timedelta(days=days_since_monday)
-    cur_week_start = cur_week_start.date()
+    设计要点：
+    1. 按"目标周"做幂等补缺：只补齐缺失记录，不因未来其他日期已有排班而整体跳过。
+    2. Redis hash 记录每周成功状态；分布式锁防止多实例/启动任务与 cron 重叠时并发执行。
+    3. 周标记仅在"目标周两张表均确认有数据"后写入：
+       - 源为空导致的 0 条不算成功，次日重试（本周一旦排班即可补上）；
+       - 已完整导致的 0 条，目标表有数据，算成功。
+    4. 任何异常在本函数内消化，绝不影响 run_everyday 后续的缓存刷新。
+    """
+    # 局部导入新版 DbUtil：其 strict 模式可区分"查询失败"与"结果为 0"，
+    # 不影响 ca_server 其他函数继续用旧版 DbUtil。
+    from gylmodules.utils.db_utils_new import DbUtil as StrictDbUtil
 
-    db = DbUtil(global_config.DB_HOST, global_config.DB_USERNAME,
-                global_config.DB_PASSWORD, global_config.DB_DATABASE_GYL)
+    redis_client = redis.Redis(connection_pool=pool)
+    lock_key = APPT_AUTO_COPY_SCHEDULE_KEY + ':LOCK'
+    locked = False
+    try:
+        today = date.today()
+        next_week_start = today + timedelta(days=7 - today.weekday())
+        cur_week_start = today - timedelta(days=today.weekday())
+        target_key = next_week_start.strftime('%Y-%m-%d')
 
-    query_sql = f"select count(*) from nsyy_gyl.appt_schedules_doctor " \
-                f"where shift_date >= '{next_week_start.strftime('%Y-%m-%d')}'"
-    if db.query_one(query_sql).get('count(*)') == 0:
-        try:
-            sched_manage.copy_schedule(cur_week_start.strftime('%Y-%m-%d'), next_week_start.strftime('%Y-%m-%d'), None,
-                                       None, None, 'doctor')
-        except Exception as e:
-            logger.error(f"自动复制排班记录失败: {str(e)}")
+        # 快速路径：已完成直接返回，无需抢锁
+        if redis_client.hexists(APPT_AUTO_COPY_SCHEDULE_KEY, target_key):
+            logger.info(f"自动复制排班：目标周 {target_key} 已标记完成，跳过")
+            return
 
-    query_sql = f"select count(*) from nsyy_gyl.appt_schedules where shift_date >= '{next_week_start.strftime('%Y-%m-%d')}'"
-    if db.query_one(query_sql).get('count(*)') == 0:
-        try:
-            sched_manage.copy_schedule(cur_week_start.strftime('%Y-%m-%d'), next_week_start.strftime('%Y-%m-%d'), None,
-                                       None, None, 'room')
-        except Exception as e:
-            logger.error(f"自动复制排班记录失败: {str(e)}")
+        # 分布式锁：防止多实例或启动任务与 cron 重叠导致重复写入/自增空转
+        if not redis_client.set(lock_key, 1, nx=True, ex=600):
+            logger.info("自动复制排班：另一实例正在执行，跳过本次")
+            return
+        locked = True
 
-    del db
+        src = cur_week_start.strftime('%Y-%m-%d')
+        dst = next_week_start.strftime('%Y-%m-%d')
+        dst_end = (next_week_start + timedelta(days=7)).strftime('%Y-%m-%d')
+
+        doctor_added = sched_manage.copy_schedule(src, dst, None, None, None, 'doctor', fill_missing=True)
+        room_added = sched_manage.copy_schedule(src, dst, None, None, None, 'room', fill_missing=True)
+
+        # 结果校验：以目标周真实数据为准，区分"源为空(0条)"与"目标已完整(0条)"
+        with StrictDbUtil(global_config.DB_HOST, global_config.DB_USERNAME,
+                          global_config.DB_PASSWORD, global_config.DB_DATABASE_GYL) as db:
+            doctor_cnt = db.query_one(
+                f"SELECT COUNT(*) AS c FROM nsyy_gyl.appt_schedules_doctor "
+                f"WHERE shift_date >= '{dst}' AND shift_date < '{dst_end}'", strict=True)['c']
+            room_cnt = db.query_one(
+                f"SELECT COUNT(*) AS c FROM nsyy_gyl.appt_schedules "
+                f"WHERE shift_date >= '{dst}' AND shift_date < '{dst_end}'", strict=True)['c']
+
+        if not doctor_cnt or not room_cnt:
+            logger.warning(f"自动复制排班：目标周 {target_key} 数据不完整 "
+                           f"(医生 {doctor_cnt} 条 / 诊室 {room_cnt} 条)，不写标记，次日重试")
+            return
+
+        # 两张表均确认有数据后才写周标记
+        redis_client.hset(APPT_AUTO_COPY_SCHEDULE_KEY, target_key,
+                          datetime.now().strftime('%Y-%m-%d %H:%M:%S'))
+        logger.info(f"自动复制排班完成：目标周 {target_key}，医生维度新增 {doctor_added} 条，"
+                    f"诊室维度新增 {room_added} 条，目标周现有 {doctor_cnt}/{room_cnt} 条")
+    except Exception as e:
+        logger.error(f"自动复制排班失败（将在次日重试）: {e}", exc_info=True)
+    finally:
+        if locked:
+            try:
+                redis_client.delete(lock_key)
+            except Exception as e:
+                logger.error(f"释放自动复制排班锁失败: {e}")
 
 
 """门诊医生签到报表 取当天首次登陆HIS的时间为签到时间 """

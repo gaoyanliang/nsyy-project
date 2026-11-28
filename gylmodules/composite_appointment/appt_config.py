@@ -1,9 +1,5 @@
 #  === redis config ===
 
-APPT_REDIS_HOST = '127.0.0.1'
-APPT_REDIS_PORT = 6379
-APPT_REDIS_DB = 2
-
 # 预约类型 1=在线预约（小程序） 2=现场预约 3=自助挂号，手机查询时创建， 4=根据医嘱创建  6=挂号（自助机/诊间）后登记 排号  7=仅排号
 APPT_TYPE = {'online': 1, 'offline': 2, 'auto_appt': 3, 'advice_appt': 4,
              'inpatient_advice': 5, "after_reg": 6, "numbering": 7}
@@ -50,17 +46,6 @@ APPT_ROOMS_KEY = 'APPT_ROOMS'
 APPT_ROOMS_BY_PROJ_KEY = 'APPT_ROOMS_BY_PROJ'
 # 当天自助挂号记录
 APPT_DAILY_AUTO_REG_RECORD_KEY = 'APPT_DAILY_AUTO_REG_RECORD'
+# 自动复制排班周标记：hash field=目标周周一日期，value=完成时间；仅成功时写入，失败次日可重试
+APPT_AUTO_COPY_SCHEDULE_KEY = 'APPT_AUTO_COPY_SCHEDULE'
 
-doctor_name_list = [
-    "杨洪", "徐文举", "李翔", "王天才", "张继东",
-    "朱新臣", "凌云", "郭俊范", "肖小华",
-    "刘朝锋", "王相阁", "冯大磊", "朱帅", "吴广",
-    "孙世辉", "杨荣刚", "杨越峰", "刘艳贞", "魏天",
-    "乔煦", "陶江涛", "高改", "罗亚敏",
-    "邹克勇", "靳峰", "张高峰", "徐锋", "金海明",
-    "肖正红", "闻朋浩", "翟焕阁", "袁燕", "刘斌",
-    "张晓奎", "钱俊甫", "师恒伟", "余德旺", "周理",
-    "李森森", "王玉", "白石", "王桂安", "刘淑君", "李翔",
-    "李风波", "李新旗", "杨寒", "姜飒", "吴云刚", "苏艳荣",
-    "李雯洁", "熊飞", "刘正廷", "吕小洽", "屈新华", "贾新春",
-    "侯海燕", "宋佳", "孙丽苏", "席三赢", "袁苗"]
