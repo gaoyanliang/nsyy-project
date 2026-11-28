@@ -175,7 +175,9 @@ from df_jj_zhuyuan.zy_bingrenxx                zb
      left join df_jj_zhuyuan.zy_ba_bingrenfjxx zbb
      on zb.bingrenzyid = zbb.bingrenzyid
      left join df_jj_zhuyuan.zy_jiesuan1       zj1 on zb.bingrenzyid = zj1.bingrenzyid and zb.jiesuanxh = zj1.jiesuanxh
+-- 两天内出院结算患者
 where zb.chuyuanrq >= now( )::date - interval '2 days' order by zb.chuyuanrq desc
+-- 查询在院患者  注意 需要修改数据库配置
 -- where zb.zaiyuanzt = '0'
     """
 

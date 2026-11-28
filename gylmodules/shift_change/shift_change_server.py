@@ -288,6 +288,7 @@ def update_shift_change_data(json_data):
             # 更新交班数据
             set_fields = []
             args = []
+            json_data['update_at'] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             for key, value in json_data.items():
                 if key in ['zhenduan', 'patient_type', 'doctor_name', 'patient_info', 'bed_no']:
                     set_fields.append(f"{key} = %s")
