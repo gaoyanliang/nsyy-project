@@ -14,6 +14,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
 from gylmodules.utils.db_utils_new import DbUtil
+from gylmodules.a_special import dip_static_data
 
 logger = logging.getLogger(__name__)
 pool = redis.ConnectionPool(host=global_config.REDIS_HOST, port=global_config.REDIS_PORT,
@@ -555,7 +556,7 @@ def query_dept_patients(dept_names, start_date, end_date, comp_name):
     sql = f"""SELECT 住院医师, 住院号, 住院次数, 入院时间, 出院时间, 出院科室, 出院记录, 医保结算流水号, 
             医嘱, 年龄, 性别, 总费用, 患者费别, 手术, 手术记录, 病案诊断, 诊断, 现DIP代码, 来源  
             FROM nsyy_gyl.dip_patient where 出院科室 in ({depts}) and 来源 = '{comp_name}' and 
-            出院时间 between '{start_date} 00:00:00' and '{end_date}  23:59:59' and 最终DIP代码 is null """
+            出院时间 between '{start_date} 00:00:00' and '{end_date} 23:59:59' and 最终DIP代码 is null """
     with DbUtil(global_config.DB_HOST, global_config.DB_USERNAME,
                 global_config.DB_PASSWORD, global_config.DB_DATABASE_GYL) as db:
         patient_list = db.query_all(sql)
@@ -616,12 +617,11 @@ def completed_dip_patients(jdata):
     for s in ['AI方案1', 'AI方案2', 'AI方案3']: needl += [f"{s}DIP入组类型", f"{s}DIP入组原因"]
     needl += ['诊断', '病案诊断', '患者费别', '手术', '医嘱', '出院记录', '手术记录']  # , '入院记录'
 
-    rs = " and AI方案1DIP代码 is not null order by 出院时间 desc "
     sql = f"select {ld_to_searchcol(needl)} from nsyy_gyl.dip_patient where " \
-          f"出院时间 between '{start_d} 00:00:00' and '{end_d} 23:59:59' and 来源='{comp_name}' {dept_sql} {rs}"
+          f"出院时间 between '{start_d} 00:00:00' and '{end_d} 23:59:59' and 来源='{comp_name}' {dept_sql} and AI方案1DIP代码 is not null order by 出院时间 desc"
 
     count_sql = f"select count(*) from nsyy_gyl.dip_patient where " \
-          f"出院时间 between '{start_d} 00:00:00' and '{end_d} 23:59:59' and 来源='{comp_name}' {dept_sql} {rs}"
+          f"出院时间 between '{start_d} 00:00:00' and '{end_d} 23:59:59' and 来源='{comp_name}' {dept_sql} and AI方案1DIP代码 is not null"
 
     if 'page_no' in jdata and 'no_on_page' in jdata:
         sql = sql + f" limit {jdata['no_on_page']} offset {(jdata['page_no'] - 1) * jdata['no_on_page']}"
@@ -674,7 +674,6 @@ def query_uncompleted_patients(jdata):
         sql = sql + f" and 出院科室 {ls_to_search(jdata['dept_name'])}"
         count_sql = count_sql + f" and 出院科室 {ls_to_search(jdata['dept_name'])}"
     sql = sql + " order by 出院时间 desc"
-    count_sql = count_sql + " order by 出院时间 desc"
 
     if 'page_no' in jdata and 'no_on_page' in jdata:
         sql = sql + f" limit {jdata['no_on_page']} offset {(jdata['page_no'] - 1) * jdata['no_on_page']}"
@@ -726,7 +725,7 @@ def doc_patient_list(jdata):
     for s in ['现', '最终', 'AI方案1', 'AI方案2', 'AI方案3']: needl += [f"{s}DIP代码", f"{s}DIP名称", f"{s}DIP分值",
                                                                         f"{s}DIP盈亏", f"{s}DIP倍率"]
     for s in ['AI方案1', 'AI方案2', 'AI方案3']: needl += [f"{s}DIP入组类型", f"{s}DIP入组原因"]
-    needl += ['诊断', '病案诊断', '患者费别', '手术', '医嘱', '出院记录', '手术记录', '冲突类型', '医生反馈']  # , '入院记录'
+    needl += ['诊断', '病案诊断', '患者费别', '手术', '医嘱', '出院记录', '手术记录', '冲突类型', '医生反馈', 'v3入组', 'v3入组信息']  # , '入院记录'
 
     count_sql = f"select count(*) from nsyy_gyl.dip_patient where 来源='{jdata.get('comp_name', '南阳南石医院')}' "
     sql = f"select {ld_to_searchcol(needl)} from nsyy_gyl.dip_patient where 来源='{jdata.get('comp_name', '南阳南石医院')}' "
@@ -743,7 +742,6 @@ def doc_patient_list(jdata):
             count_sql = count_sql + f" and 住院医师 {ls_to_search(jdata['doc_name'])}"
 
     sql = sql + " order by 出院时间 desc"
-    count_sql = count_sql + " order by 出院时间 desc"
 
     if 'page_no' in jdata and 'no_on_page' in jdata:
         sql = sql + f" limit {jdata['no_on_page']} offset {(jdata['page_no'] - 1) * jdata['no_on_page']}"
@@ -777,6 +775,11 @@ def doc_patient_list(jdata):
             i['processed'] = 1
         else:
             i['processed'] = 0
+
+        # 处理v3入组信息
+        if i['v3入组信息']:
+            i['v3入组信息'] = json.loads(i['v3入组信息'])
+            i['v3入组信息'].update(dip_static_data.henan_v3_rule_map.get(i['v3入组'], {}))
 
     return {'code': 20000, 'patient_l': patient_list, 'total': total}
 
