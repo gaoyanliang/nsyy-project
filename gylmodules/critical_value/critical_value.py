@@ -1187,6 +1187,8 @@ def doctor_handle_cv(json_data):
     handler_id = json_data.get("handler_id")
     handler_name = json_data.get("handler_name")
     cvs = json_data.get('cvs')
+    cur_time = datetime.now()
+    timer = cur_time.strftime("%Y-%m-%d %H:%M:%S")
 
     db = DbUtil(global_config.DB_HOST, global_config.DB_USERNAME, global_config.DB_PASSWORD,
                 global_config.DB_DATABASE_GYL)
@@ -1195,8 +1197,17 @@ def doctor_handle_cv(json_data):
     timeout = redis_client.get(cv_config.TIMEOUT_REDIS_KEY['total'])
     if not timeout:
         timeout = 10 * 60
-    cur_time = datetime.now()
-    timer = cur_time.strftime("%Y-%m-%d %H:%M:%S")
+
+
+    cvids = [str(item.get('cv_id')) for item in cvs]
+    cvids = ','.join([f"'{item}'" for item in cvids])
+    sql = f"""SELECT MIN(doctor_recv_time) AS doctor_recv_time FROM nsyy_gyl.cv_info WHERE cv_id in ({cvids})"""
+    doctor_recv_time = db.query_one(sql)
+    doctor_recv_time = doctor_recv_time.get('doctor_recv_time')
+    if doctor_recv_time:
+        doctor_recv_time = doctor_recv_time.strftime("%Y-%m-%d %H:%M:%S")
+    else:
+        doctor_recv_time = (datetime.now() - timedelta(minutes=10)).strftime('%Y-%m-%d %H:%M:%S')
 
     for cv in cvs:
         cv_id = cv.get("cv_id")
@@ -1210,13 +1221,17 @@ def doctor_handle_cv(json_data):
             if (cur_time - create_time).seconds > int(timeout):
                 update_total_timeout_sql = 'is_timeout = 1 , '
 
+            ht = ''
+            if not record.get('doctor_recv_time'):
+                ht = f",doctor_recv_time = '{doctor_recv_time}', doctor_recv_id = {handler_id}, doctor_recv_name = '{handler_name}' "
+
             actual_handle_time = cv.get('actual_handle_time') if cv.get('actual_handle_time') else timer
             remark_sql = f"actual_handle_time = '{actual_handle_time}', "
             if cv.get('reason_for_remark'):
                 remark_sql = remark_sql + f" reason_for_remark = '{cv.get('reason_for_remark')}' , "
             # 更新危机值状态为 【医生处理】
             update_sql = f'UPDATE nsyy_gyl.cv_info SET {update_total_timeout_sql} state = %s, {remark_sql} ' \
-                         f' method = %s, handle_time = %s, handle_doctor_name = %s, handle_doctor_id = %s ' \
+                         f' method = %s, handle_time = %s, handle_doctor_name = %s, handle_doctor_id = %s {ht} ' \
                          'WHERE cv_id = %s and cv_source = %s '
             args = (cv_config.DOCTOR_HANDLE_STATE, method, timer, handler_name, handler_id, cv_id, cv_source)
             db.execute(update_sql, args, need_commit=True)
@@ -1225,9 +1240,9 @@ def doctor_handle_cv(json_data):
             delete_cache(key)
 
             try:
-                if not record.get('nurse_recv_id'):
-                    # 如果护士没有接收，由医生接收，回传接收数据
-                    data_feedback(cv_id, int(cv_source), handler_name, timer, '已确认', 2)
+                # if not record.get('nurse_recv_id'):
+                #     # 如果护士没有接收，由医生接收，回传接收数据
+                #     data_feedback(cv_id, int(cv_source), handler_name, timer, '已确认', 2)
                 # 所有 cv source 类型都需要执行 data feedback，为了防止抓取到重复的危急值
                 data_feedback(cv_id, int(cv_source), handler_name, timer, method, 3)
                 # 心电系统和 pacs 系统单独回写对应的系统
