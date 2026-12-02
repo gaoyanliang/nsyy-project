@@ -517,8 +517,8 @@ if __name__ == "__main__":
                 database=CONFIG['database']) as db:
         sql = f"""SELECT 出院记录, 医保结算流水号, 医嘱, 年龄, 性别, 总费用, 患者费别, 手术, 手术记录, 病案诊断, 诊断,
                             检查, 检验, 治疗医嘱, 用药医嘱 FROM nsyy_gyl.dip_patient
-                            where 来源 = '{source_dict[CONFIG['source']]}' and v3入组 is null and 出院时间 >= '2026-11-29 00:00:00'
-                            order by 出院时间 desc limit 5"""
+                            where 来源 = '{source_dict[CONFIG['source']]}' and v3入组 is null 
+                            and 出院时间 >= '2026-11-29 00:00:00'"""
         patient_list = db.query_all(sql)
 
     if not patient_list:
