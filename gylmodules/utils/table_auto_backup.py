@@ -21,7 +21,7 @@ DB_PASSWORD = "123456"
 DB_NAME = "nsyy_gyl"
 
 BACKUP_DIR = "./backup"
-DAYS_TO_KEEP = 7
+DAYS_TO_KEEP = 30
 COMPRESS = True
 LOG_FILE = "./backup.log"
 BACKUP_ROOT_DIR = "./backup"  # 备份根目录
@@ -46,7 +46,24 @@ TABLES_TO_BACKUP = ["app_token_info", "app_version",
                     # 邮箱系统
                     "ws_mail_custome", "ws_mail_group", "ws_mail_group_members", "ws_mail_group_permissions",
                     # 消息
-                    "ws_group", "ws_group_member", "ws_historical_contacts"]
+                    "ws_group", "ws_group_member", "ws_historical_contacts",
+                    # 知识库
+                    "kszsk_specialty_direction", "kszsk_specialty_diagnosis", "kszsk_nursing_task",
+                    "kszsk_nursing_scenario", "kszsk_nursing_knowledge_point",
+                    # DIP
+                    "dip_dept", "dip_patient",
+                    # file
+                    "file_dept", "file_dept_permission", "file_document", "file_document_permission", "file_document_version",
+                    "file_folder", "file_folder_permission",
+                    # 门诊签到
+                    "hqs_medicine_payments", "hqs_patients", "hqs_queue_records", "hqs_windows",
+                    #停车场
+                    "parking_authorize", "parking_operation_logs", "parking_vip_cars",
+                    # 交接班
+                    "scs_doc_sign_img", "scs_patient_bed_info", "scs_patient_count", "scs_patients",
+                    "scs_reg_sql", "scs_shift_config", "scs_shift_info",
+                    #其他
+                    "a_surgical_transfer"]
 
 # === 初始化日志 ===
 logging.basicConfig(
