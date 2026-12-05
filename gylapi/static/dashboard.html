@@ -1,0 +1,655 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GYL 指标监控看板</title>
+<style>
+:root {
+  --bg: #0f1720;
+  --panel: #18222e;
+  --panel2: #1e2b38;
+  --border: #2b3b4a;
+  --text: #e6edf3;
+  --muted: #8b9bad;
+  --blue: #4c9aff;
+  --green: #3fb950;
+  --red: #f85149;
+  --amber: #e3b341;
+  --purple: #bc8cff;
+  --cyan: #39c5cf;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--bg); color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 14px;
+}
+header {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--border);
+}
+header h1 { font-size: 17px; margin: 0; font-weight: 600; }
+.spacer { flex: 1; }
+.ctrl { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.ctrl input, .ctrl select {
+  background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+  border-radius: 4px; padding: 5px 8px; font-size: 12px;
+}
+.ctrl input { width: 160px; }
+button {
+  background: var(--blue); color: #fff; border: 0; border-radius: 4px;
+  padding: 6px 13px; cursor: pointer; font-size: 12px;
+}
+button.ghost { background: var(--panel2); color: var(--muted); border: 1px solid var(--border); }
+button:hover { opacity: .85; }
+.status { font-size: 12px; padding: 4px 10px; border-radius: 10px; background: var(--panel2); color: var(--muted); }
+.status.ok { color: var(--green); }
+.status.err { color: var(--red); }
+main { padding: 18px 20px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 16px; }
+.card { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 13px 16px; }
+.card .label { color: var(--muted); font-size: 12px; }
+.card .value { font-size: 24px; font-weight: 600; margin-top: 6px; line-height: 1.1; word-break: break-all; }
+.card .sub { color: var(--muted); font-size: 11px; margin-top: 5px; }
+.card .mod { display: inline-block; font-size: 10px; color: var(--cyan); border: 1px solid var(--cyan); border-radius: 3px; padding: 1px 5px; margin-bottom: 5px; }
+.grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+@media (max-width: 1000px) { .grid { grid-template-columns: 1fr; } }
+.panel { background: var(--panel); border: 1px solid var(--border); border-radius: 6px; padding: 12px 14px; }
+.panel h2 { font-size: 13px; margin: 0 0 4px; font-weight: 600; word-break: break-all; }
+.panel .hint { color: var(--muted); font-size: 11px; font-weight: 400; margin-left: 8px; }
+.metric-name { color: var(--muted); font-size: 10px; margin-bottom: 8px; font-family: ui-monospace, Menlo, Consolas, monospace; }
+.panel .mod { display: inline-block; font-size: 10px; color: var(--cyan); border: 1px solid var(--cyan); border-radius: 3px; padding: 1px 5px; margin-right: 6px; font-weight: 400; }
+canvas { width: 100%; height: 190px; display: block; }
+.legend { display: flex; gap: 12px; margin-top: 8px; font-size: 11px; color: var(--muted); flex-wrap: wrap; }
+.legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 4px; }
+.empty { color: var(--muted); padding: 30px 10px; text-align: center; }
+footer { padding: 10px 20px 24px; color: var(--muted); font-size: 11px; line-height: 1.7; }
+table { width: 100%; border-collapse: collapse; font-size: 12px; }
+th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--border); }
+th { color: var(--muted); font-weight: 500; }
+details { margin-top: 16px; }
+summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>GYL 指标监控看板</h1>
+  <span class="status" id="status">未连接</span>
+  <span class="spacer"></span>
+  <label class="ctrl">数据源 <input id="url" value="metrics" placeholder="/metrics 或完整 URL"></label>
+  <label class="ctrl">间隔
+    <select id="interval">
+      <option value="5">5 秒</option>
+      <option value="10">10 秒</option>
+      <option value="30">30 秒</option>
+      <option value="60">60 秒</option>
+    </select>
+  </label>
+  <label class="ctrl">只看模块 <select id="module"><option value="all">全部模块</option></select></label>
+  <button id="connect">连接</button>
+  <button id="clear" class="ghost">清空历史</button>
+</header>
+<main>
+  <div class="cards" id="cards"></div>
+  <div class="grid" id="charts"></div>
+  <details>
+    <summary>原始指标快照</summary>
+    <table id="rawTable"><thead><tr><th>指标</th><th>中文含义</th><th>标签</th><th>值</th></tr></thead><tbody></tbody></table>
+  </details>
+</main>
+<footer>
+  自动发现 <code>/metrics</code> 中所有 <code>gyl_*</code> / <code>gylapi_*</code> 指标，按前缀分模块展示；中文名称与含义来自 <code>/metrics-metadata</code> · 历史保存在本机浏览器 localStorage<br>
+  选择「只看模块」后，卡片、图表与原始快照都只显示该模块。新增模块只需用 <code>gylapi.core.metrics.get_counter()</code> 等注册指标，本页刷新后自动出现。
+</footer>
+<script>
+(function () {
+  'use strict';
+
+  var HISTORY_KEY = 'gyl_metrics_dash_history_v2';
+  var CONFIG_KEY = 'gyl_metrics_dash_config_v2';
+  var MAX_POINTS = 1440;
+  var PALETTE = ['#4c9aff', '#3fb950', '#f85149', '#e3b341', '#bc8cff', '#39c5cf', '#ff7b72', '#79c0ff'];
+  var MODULE_LABELS = { scs: '交接班', http: 'HTTP 请求', demo: '示例', other: '其他' };
+  var TOKEN_ZH = {
+    gyl: '', gylapi: '', scs: '交接班', http: 'HTTP', demo: '示例',
+    requests: '请求', request: '请求', duration: '耗时', seconds: '秒',
+    total: '总数', count: '数量', tasks: '任务', task: '任务',
+    refresh: '刷新', dept: '科室', failures: '失败次数', failure: '失败',
+    queue: '队列', size: '长度', status: '状态', success: '成功',
+    failed: '失败', queued: '已排队', errors: '错误'
+  };
+  var METRIC_META = {};
+
+  var els = {
+    url: document.getElementById('url'),
+    interval: document.getElementById('interval'),
+    module: document.getElementById('module'),
+    status: document.getElementById('status'),
+    connect: document.getElementById('connect'),
+    clear: document.getElementById('clear')
+  };
+
+  // 指标注册时未在后端声明 display_name 的兜底中文名。
+  function autoChineseName(name) {
+    var parts = String(name).split(/_+/).filter(Boolean);
+    var words = parts.map(function (p) { return TOKEN_ZH[p] || p; }).filter(Boolean);
+    return words.length ? words.join(' ') : name;
+  }
+
+  function inferUnit(name) {
+    if (/_seconds$/.test(name)) return '秒';
+    if (/_total$/.test(name)) return '次';
+    if (/_size$/.test(name)) return '个';
+    return '';
+  }
+
+  function metadataUrl(raw) {
+    var u = (raw || 'metrics').trim();
+    if (/^https?:\/\//i.test(u)) {
+      try {
+        var base = u.replace(/\/metrics(?:[/?#].*)?$/, '/');
+        return new URL('metrics-metadata', base).toString();
+      } catch (e) { return 'metrics-metadata'; }
+    }
+    return 'metrics-metadata';
+  }
+
+  async function fetchMetadata() {
+    try {
+      var resp = await fetch(metadataUrl(els.url.value), { cache: 'no-store' });
+      if (resp.ok) {
+        var data = await resp.json();
+        if (data && typeof data === 'object') METRIC_META = data;
+      }
+    } catch (e) { /* 元数据是增强项，抓取失败不影响指标展示 */ }
+  }
+
+  var history = [];
+  var timer = null;
+  var inFlight = false;
+
+  function loadConfig() {
+    try {
+      var c = JSON.parse(localStorage.getItem(CONFIG_KEY) || '{}');
+      if (c.url) els.url.value = c.url;
+      if (c.interval) els.interval.value = String(c.interval);
+      if (c.module) els.module.value = c.module;
+    } catch (e) { /* ignore */ }
+  }
+
+  function saveConfig() {
+    try {
+      localStorage.setItem(CONFIG_KEY, JSON.stringify({
+        url: els.url.value,
+        interval: Number(els.interval.value),
+        module: els.module.value
+      }));
+    } catch (e) { /* ignore */ }
+  }
+
+  function loadHistory() {
+    try {
+      var h = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
+      history = Array.isArray(h) ? h : [];
+    } catch (e) { history = []; }
+  }
+
+  function saveHistory() {
+    try { localStorage.setItem(HISTORY_KEY, JSON.stringify(history)); } catch (e) { /* quota */ }
+  }
+
+  function setStatus(text, cls) {
+    els.status.textContent = text;
+    els.status.className = 'status' + (cls ? ' ' + cls : '');
+  }
+
+  function esc(t) {
+    return String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function fmtNum(v) {
+    if (v === null || v === undefined || !isFinite(v)) return '-';
+    return Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(2);
+  }
+
+  // ---- Prometheus text format 解析（含 TYPE / HELP 元数据）----
+  function parsePrometheus(text) {
+    var series = [];
+    var types = {};
+    var helps = {};
+    var lines = text.split(/\r?\n/);
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i].trim();
+      var tm = line.match(/^#\s*TYPE\s+(\S+)\s+(\S+)/);
+      if (tm) { types[tm[1]] = tm[2]; continue; }
+      var hm = line.match(/^#\s*HELP\s+(\S+)\s+(.*)$/);
+      if (hm) { helps[hm[1]] = hm[2]; continue; }
+      if (!line || line.charAt(0) === '#') continue;
+      var m = line.match(/^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{([^}]*)\})?\s+(\S+)$/);
+      if (!m) continue;
+      var v = parseFloat(m[3]);
+      if (!isFinite(v)) continue;
+      var labels = {};
+      if (m[2]) {
+        var re = /([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*"((?:[^"\\]|\\.)*)"/g;
+        var lm;
+        while ((lm = re.exec(m[2])) !== null) {
+          labels[lm[1]] = lm[2].replace(/\\"/g, '"').replace(/\\\\/g, '\\');
+        }
+      }
+      series.push({ name: m[1], labels: labels, value: v });
+    }
+    return { series: series, types: types, helps: helps };
+  }
+
+  function moduleOf(name) {
+    var m = name.match(/^gylapi_([a-z0-9]+)_/);
+    if (m) return m[1];
+    m = name.match(/^gyl_([a-z0-9]+)_/);
+    if (m) return m[1];
+    return 'other';
+  }
+
+  function moduleLabel(mod) {
+    return MODULE_LABELS[mod] || mod;
+  }
+
+  function inferType(name) {
+    if (/_bucket$/.test(name)) return 'histogram';
+    if (/_total$/.test(name)) return 'counter';
+    return 'gauge';
+  }
+
+  // 把 histogram 的 _bucket/_sum/_count 归并到基础名；忽略 _created 辅助序列。
+  function normalizeBase(name, types) {
+    if (/_created$/.test(name)) return null;
+    if (types[name]) return name;
+    var m = name.match(/^(.*)_(bucket|sum|count)$/);
+    if (m && (!types[m[1]] || types[m[1]] === 'histogram')) return m[1];
+    return name;
+  }
+
+  // 只展示 GYL 自己的指标；过滤 python_gc_* / process_* 等客户端默认指标。
+  function isGylMetric(name) {
+    return /^gyl_/.test(name) || /^gylapi_/.test(name);
+  }
+
+  // 自动发现所有 GYL 指标（不硬编码任何具体指标名），中文含义优先取 /metrics-metadata。
+  function discoverMetrics(parsed) {
+    var found = {};
+    function add(base, type) {
+      var meta = METRIC_META[base] || {};
+      var help = parsed.helps[base] || '';
+      found[base] = {
+        name: base,
+        type: type,
+        help: help,
+        displayName: meta.display_name || autoChineseName(base),
+        description: meta.description || help || '暂无说明',
+        unit: meta.unit || inferUnit(base),
+        module: meta.module || moduleOf(base)
+      };
+    }
+    Object.keys(parsed.types || {}).forEach(function (name) {
+      var base = normalizeBase(name, parsed.types);
+      if (!base || !isGylMetric(base)) return;
+      add(base, parsed.types[name] === 'histogram' ? 'histogram' : parsed.types[name]);
+    });
+    (parsed.series || []).forEach(function (s) {
+      var base = normalizeBase(s.name, parsed.types || {});
+      if (!base || !isGylMetric(base) || found[base]) return;
+      add(base, inferType(base));
+    });
+    return Object.keys(found).map(function (k) { return found[k]; })
+      .sort(function (a, b) { return a.module.localeCompare(b.module) || a.name.localeCompare(b.name); });
+  }
+
+  function seriesKey(s) {
+    var keys = Object.keys(s.labels).sort();
+    if (!keys.length) return 'value';
+    return keys.map(function (k) { return k + '=' + s.labels[k]; }).join(',');
+  }
+
+  function findValue(series, name, labelKey, labelValue) {
+    for (var i = 0; i < series.length; i++) {
+      var s = series[i];
+      if (s.name !== name) continue;
+      if (labelKey !== undefined && s.labels[labelKey] !== labelValue) continue;
+      return s.value;
+    }
+    return null;
+  }
+
+  // counter 按 label 组合分组，返回 { key: {value, rate} }。
+  function counterGroups(base, idx) {
+    var out = {};
+    if (!history[idx]) return out;
+    var cur = history[idx].parsed.series;
+    var prevMap = {};
+    if (idx > 0 && history[idx - 1]) {
+      history[idx - 1].parsed.series.forEach(function (s) {
+        if (s.name === base) prevMap[seriesKey(s)] = s.value;
+      });
+    }
+    var dt = idx > 0 ? (history[idx].t - history[idx - 1].t) / 1000 : 0;
+    cur.forEach(function (s) {
+      if (s.name !== base) return;
+      var key = seriesKey(s);
+      var pv = prevMap[key];
+      var r = (pv !== undefined && dt > 0 && s.value >= pv) ? (s.value - pv) / dt : 0;
+      out[key] = { value: s.value, rate: r };
+    });
+    return out;
+  }
+
+  // 从 histogram bucket 估算分位数，线性插值（与 Prometheus histogram_quantile 口径一致）。
+  function bucketPercentile(series, base, q) {
+    var buckets = [];
+    for (var i = 0; i < series.length; i++) {
+      var s = series[i];
+      if (s.name === base + '_bucket' && s.labels.le !== undefined) {
+        var le = s.labels.le === '+Inf' ? Infinity : parseFloat(s.labels.le);
+        if (isFinite(le)) buckets.push({ le: le, count: s.value });
+      }
+    }
+    if (!buckets.length) return null;
+    buckets.sort(function (a, b) { return a.le - b.le; });
+    var count = findValue(series, base + '_count');
+    if (count === null || count <= 0) return null;
+    var target = count * q;
+    var prevLe = 0, prevCount = 0;
+    for (var j = 0; j < buckets.length; j++) {
+      var b = buckets[j];
+      if (b.count >= target) {
+        var span = b.count - prevCount;
+        if (span <= 0) return b.le;
+        return prevLe + (b.le - prevLe) * (target - prevCount) / span;
+      }
+      prevLe = b.le;
+      prevCount = b.count;
+    }
+    return buckets[buckets.length - 1].le;
+  }
+
+  async function sample() {
+    if (inFlight) return;
+    inFlight = true;
+    try {
+      var url = els.url.value.trim() || 'metrics';
+      var resp = await fetch(url, { cache: 'no-store' });
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      var text = await resp.text();
+      var parsed = parsePrometheus(text);
+      if (!parsed.series.length) throw new Error('未解析到指标');
+      history.push({ t: Date.now(), parsed: parsed });
+      var cutoff = Date.now() - 2 * 3600 * 1000;
+      history = history.filter(function (p) { return p.t >= cutoff; }).slice(-MAX_POINTS);
+      saveHistory();
+      setStatus('已连接 · ' + new Date().toLocaleTimeString('zh-CN'), 'ok');
+      render();
+    } catch (e) {
+      setStatus('连接失败: ' + e.message, 'err');
+    } finally {
+      inFlight = false;
+    }
+  }
+
+  function restart() {
+    if (timer) clearInterval(timer);
+    saveConfig();
+    fetchMetadata().then(sample);
+    timer = setInterval(sample, Number(els.interval.value) * 1000);
+  }
+
+  // ---- Canvas 绘图（无外部依赖）----
+  function prepCanvas(id) {
+    var c = document.getElementById(id);
+    if (!c) return null;
+    var dpr = window.devicePixelRatio || 1;
+    var rect = c.getBoundingClientRect();
+    var w = Math.max(rect.width, 200), h = Math.max(rect.height, 100);
+    c.width = Math.round(w * dpr);
+    c.height = Math.round(h * dpr);
+    var ctx = c.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    return { ctx: ctx, w: w, h: h };
+  }
+
+  function timeLabel(t) {
+    var d = new Date(t);
+    return String(d.getHours()).padStart(2, '0') + ':' +
+           String(d.getMinutes()).padStart(2, '0') + ':' +
+           String(d.getSeconds()).padStart(2, '0');
+  }
+
+  function drawLines(id, seriesList, yFmt) {
+    var box = prepCanvas(id);
+    if (!box) return;
+    var ctx = box.ctx;
+    var pad = { l: 48, r: 12, t: 10, b: 24 };
+    var n = history.length;
+    if (n < 2) {
+      ctx.fillStyle = '#8b9bad';
+      ctx.font = '12px sans-serif';
+      ctx.fillText('等待采样（至少需要 2 个点）', pad.l, box.h / 2);
+      return;
+    }
+    var maxV = 0;
+    seriesList.forEach(function (s) {
+      s.data.forEach(function (v) { if (v !== null && v > maxV) maxV = v; });
+    });
+    if (maxV <= 0) maxV = 1;
+    maxV = maxV * 1.15;
+
+    ctx.strokeStyle = '#2b3b4a';
+    ctx.fillStyle = '#8b9bad';
+    ctx.font = '10px sans-serif';
+    ctx.lineWidth = 1;
+    var plotH = box.h - pad.t - pad.b;
+    for (var i = 0; i <= 4; i++) {
+      var y = pad.t + plotH * i / 4;
+      ctx.beginPath();
+      ctx.moveTo(pad.l, y);
+      ctx.lineTo(box.w - pad.r, y);
+      ctx.stroke();
+      ctx.fillText(yFmt ? yFmt(maxV * (1 - i / 4)) : String(Math.round(maxV * (1 - i / 4))), 4, y + 3);
+    }
+    var x0 = pad.l, x1 = box.w - pad.r, y0 = pad.t, y1 = box.h - pad.b;
+    ctx.fillStyle = '#8b9bad';
+    ctx.fillText(timeLabel(history[0].t), x0, box.h - 6);
+    ctx.fillText(timeLabel(history[n - 1].t), x1 - 58, box.h - 6);
+
+    seriesList.forEach(function (s) {
+      ctx.strokeStyle = s.color;
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      var started = false;
+      for (var i = 0; i < n; i++) {
+        var v = s.data[i];
+        if (v === null) { started = false; continue; }
+        var x = x0 + (x1 - x0) * (i / (n - 1));
+        var yy = y1 - plotH * (v / maxV);
+        if (!started) { ctx.moveTo(x, yy); started = true; } else { ctx.lineTo(x, yy); }
+      }
+      ctx.stroke();
+    });
+  }
+
+  function drawLinesById(id, seriesList, yFmt, legend) {
+    drawLines(id, seriesList, yFmt);
+    var box = document.getElementById(id);
+    if (!box) return;
+    var leg = box.parentNode.querySelector('.legend');
+    if (!leg) return;
+    leg.innerHTML = seriesList.map(function (s, i) {
+      return '<span><i style="background:' + s.color + '"></i>' + esc(s.label || ('系列' + (i + 1))) + '</span>';
+    }).join('');
+  }
+
+  function drawCounterChart(id, base) {
+    var n = history.length;
+    var last = counterGroups(base, n - 1);
+    var keys = Object.keys(last).slice(0, 8);
+    var seriesList = keys.map(function (key, ki) {
+      var data = [];
+      for (var i = 0; i < n; i++) {
+        var g = counterGroups(base, i);
+        data.push(g[key] ? g[key].rate : 0);
+      }
+      return { data: data, color: PALETTE[ki % PALETTE.length], label: key };
+    });
+    if (!seriesList.length) seriesList = [{ data: [], color: PALETTE[0], label: '无数据' }];
+    drawLinesById(id, seriesList, function (v) { return v.toFixed(1); });
+  }
+
+  function drawHistogramChart(id, base) {
+    var n = history.length;
+    function pAt(q) {
+      var arr = [];
+      for (var i = 0; i < n; i++) arr.push(bucketPercentile(history[i].parsed.series, base, q));
+      return arr;
+    }
+    var list = [
+      { data: pAt(0.5), color: PALETTE[0], label: 'P50' },
+      { data: pAt(0.95), color: PALETTE[3], label: 'P95' },
+      { data: pAt(0.99), color: PALETTE[2], label: 'P99' }
+    ];
+    drawLinesById(id, list, function (v) { return v.toFixed(2) + 's'; });
+  }
+
+  function drawGaugeChart(id, base) {
+    var data = [];
+    for (var i = 0; i < history.length; i++) {
+      var v = findValue(history[i].parsed.series, base);
+      data.push(v === null ? null : v);
+    }
+    drawLinesById(id, [{ data: data, color: PALETTE[0], label: '当前值' }], function (v) { return fmtNum(v); });
+  }
+
+  function cardValue(m, parsed) {
+    if (m.type === 'histogram') {
+      var p = bucketPercentile(parsed.series, m.name, 0.95);
+      return (p === null ? '-' : fmtNum(p) + 's');
+    }
+    var sum = 0, found = false;
+    parsed.series.forEach(function (s) {
+      if (s.name === m.name) { sum += s.value; found = true; }
+    });
+    return found ? fmtNum(sum) : '-';
+  }
+
+  function cardSub(m, parsed) {
+    var unit = m.unit ? ' · 单位：' + m.unit : '';
+    if (m.type === 'histogram') return 'P95' + unit;
+    var n = 0;
+    parsed.series.forEach(function (s) { if (s.name === m.name) n++; });
+    if (m.type === 'counter') return '累计值' + unit + ' · ' + n + ' 个标签序列';
+    return '当前值' + unit + ' · ' + n + ' 个序列';
+  }
+
+  function updateModuleFilter(metrics) {
+    var mods = [];
+    metrics.forEach(function (m) { if (mods.indexOf(m.module) < 0) mods.push(m.module); });
+    mods.sort();
+    var cur = els.module.value;
+    var html = '<option value="all">全部模块（' + metrics.length + '）</option>';
+    mods.forEach(function (mod) {
+      var cnt = metrics.filter(function (m) { return m.module === mod; }).length;
+      html += '<option value="' + esc(mod) + '">' + esc(moduleLabel(mod)) + '（' + cnt + '）</option>';
+    });
+    if (html !== els.module.innerHTML) {
+      els.module.innerHTML = html;
+      if (cur && (cur === 'all' || mods.indexOf(cur) >= 0)) els.module.value = cur;
+    }
+  }
+
+  function renderRaw(parsed, selected) {
+    var tbody = document.querySelector('#rawTable tbody');
+    tbody.innerHTML = '';
+    parsed.series.slice().sort(function (a, b) { return a.name.localeCompare(b.name); })
+      .filter(function (x) {
+        if (selected === 'all') return true;
+        var base = normalizeBase(x.name, parsed.types || {}) || x.name;
+        var meta = METRIC_META[base] || {};
+        return (meta.module || moduleOf(base)) === selected;
+      })
+      .forEach(function (x) {
+        var base = normalizeBase(x.name, parsed.types || {}) || x.name;
+        var meta = METRIC_META[base] || {};
+        var zh = meta.display_name || autoChineseName(base);
+        var desc = meta.description || parsed.helps[base] || '';
+        var labels = Object.keys(x.labels).map(function (k) { return k + '="' + x.labels[k] + '"'; }).join(',');
+        var tr = document.createElement('tr');
+        tr.innerHTML = '<td>' + esc(x.name) + '</td>' +
+          '<td title="' + esc(desc) + '">' + esc(zh) + '</td>' +
+          '<td>' + esc(labels) + '</td><td>' + esc(x.value) + '</td>';
+        tbody.appendChild(tr);
+      });
+  }
+
+  function render() {
+    var n = history.length;
+    if (!n) return;
+    var parsed = history[n - 1].parsed;
+    var metrics = discoverMetrics(parsed);
+    updateModuleFilter(metrics);
+    var selected = els.module.value;
+    var visible = selected === 'all' ? metrics : metrics.filter(function (m) { return m.module === selected; });
+
+    var cardsEl = document.getElementById('cards');
+    var chartsEl = document.getElementById('charts');
+    if (!visible.length) {
+      cardsEl.innerHTML = '<div class="empty">当前模块没有指标</div>';
+      chartsEl.innerHTML = '<div class="empty">暂无图表</div>';
+      renderRaw(parsed, selected);
+      return;
+    }
+
+    cardsEl.innerHTML = visible.map(function (m) {
+      return '<div class="card">' +
+        '<span class="mod">' + esc(moduleLabel(m.module)) + '</span>' +
+        '<div class="label" title="' + esc(m.name) + '">' + esc(m.displayName) + '</div>' +
+        '<div class="value">' + esc(cardValue(m, parsed)) + '</div>' +
+        '<div class="sub" title="' + esc(m.description) + '">' + esc(cardSub(m, parsed)) + '</div>' +
+        '</div>';
+    }).join('');
+
+    chartsEl.innerHTML = visible.map(function (m, i) {
+      var typeName = { counter: '累计计数', histogram: '耗时分布', gauge: '当前值' }[m.type] || m.type;
+      var hint = typeName + (m.unit ? ' · 单位：' + m.unit : '') + ' · ' + m.description;
+      return '<div class="panel">' +
+        '<h2><span class="mod">' + esc(moduleLabel(m.module)) + '</span>' + esc(m.displayName) +
+        '<span class="hint">' + esc(hint) + '</span></h2>' +
+        '<div class="metric-name">' + esc(m.name) + '</div>' +
+        '<canvas id="metricChart' + i + '"></canvas>' +
+        '<div class="legend"></div></div>';
+    }).join('');
+
+    visible.forEach(function (m, i) {
+      var id = 'metricChart' + i;
+      if (m.type === 'histogram') drawHistogramChart(id, m.name);
+      else if (m.type === 'counter') drawCounterChart(id, m.name);
+      else drawGaugeChart(id, m.name);
+    });
+
+    renderRaw(parsed, selected);
+  }
+
+  loadConfig();
+  loadHistory();
+  els.connect.addEventListener('click', restart);
+  els.module.addEventListener('change', function () { saveConfig(); render(); });
+  els.clear.addEventListener('click', function () {
+    history = [];
+    saveHistory();
+    setStatus('历史已清空', '');
+    render();
+  });
+  window.addEventListener('resize', function () { if (history.length) render(); });
+  restart();
+})();
+</script>
+</body>
+</html>

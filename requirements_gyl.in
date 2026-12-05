@@ -1,0 +1,63 @@
+# GYL 系统专属运行依赖（main.py -> gylapi）
+# 目标 Python 3.12；本文件不包含 main_mz.py / shm_medical 的专属依赖。
+# 直接依赖在此维护，传递依赖由 requirements_gyl.lock 固定。
+
+# Web / ASGI
+Flask>=3.0,<4
+flask-cors>=5,<6
+Flask-SocketIO>=5.3,<6
+gevent>=24,<26
+gevent-websocket>=0.10,<1
+fastapi>=0.115,<1
+uvicorn[standard]>=0.34,<1
+gunicorn>=22,<24
+python-multipart>=0.0.20,<1
+websockets>=14,<16
+
+# 配置与校验
+pydantic>=2.8,<3
+pydantic-settings>=2.5,<3
+
+# 数据库驱动与连接池
+PyMySQL>=1.1,<2
+SQLAlchemy>=2.0,<3
+dbutils>=3.1,<4
+psycopg2-binary>=2.9,<3
+pyodbc>=5.2,<6
+pymssql>=2.3,<3
+oracledb>=2.0,<3
+redis>=5,<9
+
+# 调度
+APScheduler>=3.10,<4
+
+# HTTP / 网络
+requests>=2.32,<3
+httpx>=0.28,<1
+PySocks>=1.7,<2
+suds>=1.1,<2
+
+# 文件与数据
+pandas>=2.2,<3
+numpy>=2.0,<3
+openpyxl>=3.1,<4
+xlrd>=2.0,<3
+xmltodict>=0.13,<1
+pydicom>=3.0,<4
+python-dateutil>=2.9,<3
+tzlocal>=5,<6
+
+# 安全 / 推送 / 外部服务
+cryptography>=42,<51
+PyJWT>=2.8,<3
+bcrypt>=5,<6
+paramiko>=5,<6
+aioapns>=3.3,<4
+selenium>=4.20,<5
+
+# 日志与监控
+concurrent-log-handler>=0.9,<1
+prometheus-client>=0.20,<1
+
+# 测试
+pytest>=8,<9

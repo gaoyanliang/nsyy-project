@@ -1,0 +1,62 @@
+"""Gunicorn 配置（生产多 worker）。
+
+关键点：关闭 gunicorn 默认 logging 配置，避免覆盖 gylapi 的 JSON formatter。
+访问日志由 RequestContextMiddleware 统一输出；gunicorn 自身只保留 error 到 stderr。
+
+指标多进程聚合：prometheus_client 默认 registry 是进程内内存，4 个 worker 各自
+一份导致 /metrics 只看到命中 worker 的约 1/4 计数。启用官方 mmap 多进程模式：
+环境变量必须在 worker import app（进而 import prometheus_client）之前设好，
+各 worker 把指标写入共享 mmap 目录，由 /metrics 的 MultiProcessCollector 聚合。
+"""
+
+import os
+from pathlib import Path
+
+# 可由部署环境覆盖；start_gylapi.sh 注入，不在业务配置层加载
+# （本文件在 master 启动期执行，此时 gylapi 统一配置尚未 import）。
+_multiproc_dir = Path(
+    os.getenv("GYL_PROMETHEUS_MULTIPROC_DIR", "/tmp/gylapi_prometheus_multiproc")
+)
+_multiproc_dir.mkdir(parents=True, exist_ok=True)
+# master 启动时清空上次残留的 .db，避免死进程计数污染本次启动的指标。
+for _stale in _multiproc_dir.glob("*.db"):
+    try:
+        _stale.unlink()
+    except OSError:  # pragma: no cover - 清理失败不影响启动
+        pass
+os.environ["PROMETHEUS_MULTIPROC_DIR"] = str(_multiproc_dir)
+
+
+def worker_init() -> None:
+    """worker fork 后、加载 app 前再次确保环境变量就位（preload 场景也安全）。"""
+    os.environ["PROMETHEUS_MULTIPROC_DIR"] = str(_multiproc_dir)
+
+
+def worker_exit(server, worker) -> None:  # noqa: ANN001 - gunicorn 钩子签名
+    """worker 退出时清理该进程的 live gauge 文件，避免陈旧指标被一直聚合。"""
+    from prometheus_client import multiprocess
+
+    multiprocess.mark_process_dead(worker.pid)
+
+
+# 本地直跑默认 8083；生产由 start_gylapi.sh 注入 GYL_BIND=127.0.0.1:6099，
+# 与 config/gyl.env.prod 的 GYL_FORWARD_TARGET、healthcheck.sh 默认端口保持一致。
+bind = os.getenv("GYL_BIND", "127.0.0.1:8083")
+workers = 4
+worker_class = "uvicorn.workers.UvicornWorker"
+worker_connections = 1000
+timeout = 60
+graceful_timeout = 30
+keepalive = 5
+max_requests = 2000
+max_requests_jitter = 200
+preload_app = False
+accesslog = None
+errorlog = "-"
+loglevel = "info"
+
+logconfig_dict = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "root": {"level": "INFO", "handlers": []},
+}

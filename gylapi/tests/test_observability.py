@@ -1,0 +1,415 @@
+"""阶段 0 可观测性冒烟测试。"""
+
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from gylapi.core.context import reset_request_id, set_request_id
+from gylapi.core.logging import JsonFormatter, LogConfig, TextFormatter, _sanitize
+from gylapi.health import ProbeResult, readiness_registry
+from gylapi.main import create_app
+
+
+def test_liveness_and_request_id_header() -> None:
+    client = TestClient(create_app())
+    response = client.get("/health/liveness")
+    assert response.status_code == 200
+    assert response.json()["status"] == "alive"
+    assert response.headers["x-request-id"]
+
+    response = client.get("/health/liveness", headers={"X-Request-Id": "canary-001"})
+    assert response.headers["x-request-id"] == "canary-001"
+
+
+def test_invalid_request_id_is_replaced() -> None:
+    client = TestClient(create_app())
+    response = client.get("/health/liveness", headers={"X-Request-Id": "bad id!"})
+    assert response.status_code == 200
+    assert response.headers["x-request-id"] != "bad id!"
+
+
+def test_readiness_ok_and_not_ready() -> None:
+    client = TestClient(create_app())
+    assert client.get("/health/readiness").json()["status"] == "ready"
+
+    readiness_registry.register("fake_db", lambda: ProbeResult("fake_db", False, "down"))
+    try:
+        response = client.get("/health/readiness")
+        assert response.status_code == 503
+        assert response.json()["checks"][0]["name"] == "fake_db"
+    finally:
+        readiness_registry.unregister("fake_db")
+
+
+def test_metrics_endpoint() -> None:
+    client = TestClient(create_app())
+    client.get("/health/liveness")
+    response = client.get("/metrics")
+    assert response.status_code == 200
+    assert "gylapi_http_requests_total" in response.text
+
+
+def test_json_log_formatter_contains_request_id_and_sanitizes() -> None:
+    token = set_request_id("req-42")
+    try:
+        formatter = JsonFormatter(LogConfig(service_name="gylapi", env="test"), "host-1")
+        record = logging.LogRecord(
+            name="gylapi.test",
+            level=logging.INFO,
+            pathname=__file__,
+            lineno=1,
+            msg="hello password=%s",
+            args=("plain-text",),
+            exc_info=None,
+        )
+        record.password = "<test-value>"
+        record.nested = {"token": "<test-value>", "safe": "ok"}
+        payload = json.loads(formatter.format(record))
+        assert payload["request_id"] == "req-42"
+        assert payload["service"] == "gylapi"
+        assert payload["password"] == "***"
+        assert payload["nested"]["token"] == "***"
+        assert payload["nested"]["safe"] == "ok"
+    finally:
+        reset_request_id(token)
+
+
+def test_log_config_explicit_formats(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GYL_LOG_CONSOLE_FORMAT", "json")
+    monkeypatch.setenv("GYL_LOG_FILE_FORMAT", "text")
+    config = LogConfig.from_env()
+    assert config.console_format == "json"
+    assert config.file_format == "text"
+
+
+def test_log_config_legacy_json_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("GYL_LOG_JSON", "false")
+    config = LogConfig.from_env()
+    assert config.console_format == "text"
+    assert config.file_format == "text"
+
+
+def test_text_formatter_is_compact_and_sanitizes() -> None:
+    token = set_request_id("req-text")
+    try:
+        formatter = TextFormatter(LogConfig(service_name="gylapi", env="test"))
+        record = logging.LogRecord(
+            name="gylapi.access",
+            level=logging.INFO,
+            pathname=__file__,
+            lineno=1,
+            msg="http_access",
+            args=(),
+            exc_info=None,
+        )
+        record.event = "http_access"
+        record.status = 200
+        record.duration_ms = 12.34
+        record.method = "GET"
+        record.path = "/health/liveness"
+        record.password = "<must-not-appear>"
+        line = formatter.format(record)
+        assert "[req-text] http_access" in line
+        assert "status=200" in line
+        assert "duration_ms=12.34" in line
+        assert "password=***" in line
+        assert "<must-not-appear>" not in line
+        assert "\n" not in line
+    finally:
+        reset_request_id(token)
+
+
+def test_sanitize_recursion_limit() -> None:
+    value: dict = {"level": 0}
+    cursor = value
+    for i in range(10):
+        cursor["child"] = {"level": i + 1}
+        cursor = cursor["child"]
+    assert "<truncated>" in json.dumps(_sanitize(value))
+
+
+def test_access_user_agent_label_modes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """访问日志 UA 默认压成短标识，full/off 可按需切换，避免整串刷屏。"""
+    from gylapi.middleware import _ua_label
+
+    ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/146.0.0.0 Safari/537.36"
+
+    monkeypatch.setenv("GYL_LOG_ACCESS_UA", "short")
+    assert _ua_label(ua) == "chrome/146.0.0.0"
+
+    monkeypatch.setenv("GYL_LOG_ACCESS_UA", "full")
+    assert _ua_label(ua) == ua
+
+    monkeypatch.setenv("GYL_LOG_ACCESS_UA", "off")
+    assert _ua_label(ua) == ""
+
+    monkeypatch.setenv("GYL_LOG_ACCESS_UA", "short")
+    assert _ua_label("") == ""
+    assert len(_ua_label("SomeUnknownAgent/1.2.3")) <= 40
+
+
+def test_current_path_contextvar_set_and_reset() -> None:
+    """middleware 设置的当前路径 contextvar 必须成对 reset，不泄漏到下一个请求。"""
+    from gylapi.core.context import (
+        get_current_path,
+        reset_current_path,
+        set_current_path,
+    )
+
+    assert get_current_path() == ""
+    token = set_current_path("/scs/shift_data")
+    try:
+        assert get_current_path() == "/scs/shift_data"
+    finally:
+        reset_current_path(token)
+    assert get_current_path() == ""
+
+
+def test_access_log_includes_raw_params_and_no_route(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """访问日志打印原始入参（不做业务数据脱敏）；path 与 route 重复，只保留 path。"""
+    # 用一个会回显入参的假路由，避免真实业务逻辑/DB 依赖。
+    from fastapi import Body, FastAPI, Request
+
+    from gylapi.middleware import RequestContextMiddleware
+
+    app = FastAPI()
+
+    @app.post("/scs/shift_data_by_key")
+    def fake_shift_data_by_key(payload: dict = Body(...), request: Request = None) -> dict:  # type: ignore[assignment]
+        # 声明 body 参数，确保 middleware 的 receive_wrapper 能捕获到请求体。
+        return {"code": 20000, "data": payload}
+
+    app.add_middleware(RequestContextMiddleware)
+    monkeypatch.setenv("GYL_LOG_ACCESS_BODY", "on")
+    monkeypatch.setenv("GYL_LOG_ACCESS_UA", "off")
+
+    caplog.set_level(logging.INFO, logger="gylapi.access")
+    with caplog.at_level(logging.INFO, logger="gylapi.access"):
+        client = TestClient(app)
+        response = client.post(
+            "/scs/shift_data_by_key?shift_date=2026-12-04",
+            json={
+                "dept_id": 100,
+                "patient_name": "张三",
+                "patient_id": "12345678",
+                "password": "secret123",
+                "time_slot": "08:00-16:00",
+            },
+        )
+    assert response.status_code == 200
+
+    access = [r for r in caplog.records if getattr(r, "event", "") == "http_access"]
+    assert access, "应有一条 http_access 日志"
+    record = access[-1]
+    assert getattr(record, "path", "") == "/scs/shift_data_by_key"
+    assert not hasattr(record, "route"), "route 与 path 重复，不应再输出"
+
+    params = getattr(record, "params", None)
+    assert isinstance(params, dict)
+    assert params["dept_id"] == 100
+    assert params["shift_date"] == "2026-12-04"  # query string 也合并进来
+    assert params["patient_name"] == "张三"  # 业务数据原样打印，不脱敏
+    assert params["patient_id"] == "12345678"  # 长数字原样打印
+    assert params["password"] == "secret123"  # 原始入参不脱敏
+    assert params["time_slot"] == "08:00-16:00"  # 普通字段保留
+
+    rendered = json.dumps(params, ensure_ascii=False)
+    assert "张三" in rendered
+    assert "secret123" in rendered
+    assert "12345678" in rendered
+
+
+def test_access_log_body_can_be_disabled(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """GYL_LOG_ACCESS_BODY=off 时访问日志不打印 params。"""
+    from fastapi import FastAPI
+
+    from gylapi.middleware import RequestContextMiddleware
+
+    app = FastAPI()
+
+    @app.get("/ping")
+    def ping() -> dict:
+        return {"ok": True}
+
+    app.add_middleware(RequestContextMiddleware)
+    monkeypatch.setenv("GYL_LOG_ACCESS_BODY", "off")
+    monkeypatch.setenv("GYL_LOG_ACCESS_UA", "off")
+
+    with caplog.at_level(logging.INFO, logger="gylapi.access"):
+        TestClient(app).get("/ping?secret_token=abc")
+
+    access = [r for r in caplog.records if getattr(r, "event", "") == "http_access"]
+    assert access
+    assert not hasattr(access[-1], "params"), "关闭后不应有 params 字段"
+
+
+def test_scs_public_error_log_includes_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    """_public_error 的错误日志必须带 path=，且对前端文案无影响。"""
+    from gylapi.api.shift_change import router as scs_router
+
+    messages: list[str] = []
+
+    class _CaptureLogger:
+        def error(self, msg: str, *args: Any) -> None:
+            messages.append(msg % args if args else msg)
+
+    monkeypatch.setattr(scs_router, "logger", _CaptureLogger())
+    monkeypatch.setattr(scs_router, "get_current_path", lambda: "/scs/shift_data")
+
+    public = scs_router._public_error(Exception("患者 张三 信息未完善"))
+    assert public == "患者信息未完善，请完善患者信息后再进行签名"
+    assert len(messages) == 1
+    assert "path=/scs/shift_data" in messages[0]
+    assert "scs_request_failed" in messages[0]
+
+
+# ---------- 多 worker 指标聚合 ----------
+
+_CHILD_METRICS = r"""
+import os, sys
+os.environ["PROMETHEUS_MULTIPROC_DIR"] = sys.argv[1]
+from prometheus_client import Counter
+c = Counter("gyl_test_mp_total", "multiproc test", ["status"])
+c.labels("ok").inc(int(sys.argv[2]))
+"""
+
+
+def test_metrics_aggregates_multiple_worker_processes(
+    monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """多进程模式下 /metrics 聚合各 worker 的计数，而非只看到单个进程。"""
+    import shutil
+    import subprocess
+    import sys
+    import tempfile
+
+    from gylapi.health import _metrics_registry
+    from prometheus_client import generate_latest
+
+    mp_dir = Path(tempfile.mkdtemp(prefix="gyl_metric_mp_"))
+    monkeypatch.setenv("PROMETHEUS_MULTIPROC_DIR", str(mp_dir))
+
+    # 两个独立进程各写 3 和 5；环境变量须在 import prometheus_client 前设好。
+    for n in (3, 5):
+        subprocess.run(
+            [sys.executable, "-c", _CHILD_METRICS, str(mp_dir), str(n)],
+            check=True,
+        )
+
+    registry = _metrics_registry()
+    assert registry is not None, "设置了多进程目录应返回聚合 registry"
+    text = generate_latest(registry).decode()
+    line = next(x for x in text.splitlines() if x.startswith("gyl_test_mp_total{"))
+    assert line.endswith("8.0"), f"应聚合为 3+5=8，实际: {line}"
+    shutil.rmtree(mp_dir, ignore_errors=True)
+
+
+def test_metrics_single_process_when_no_multiproc_dir(monkeypatch: pytest.MonkeyPatch) -> None:
+    """未设置多进程目录（本地/pytest）时回退默认 registry，不受影响。"""
+    import shutil
+    import tempfile
+
+    from gylapi.health import _metrics_registry
+
+    monkeypatch.delenv("PROMETHEUS_MULTIPROC_DIR", raising=False)
+    assert _metrics_registry() is None
+
+    # 目录存在但环境变量未设，仍走单进程
+    d = Path(tempfile.mkdtemp(prefix="gyl_metric_sp_"))
+    assert _metrics_registry() is None
+    shutil.rmtree(d, ignore_errors=True)
+
+
+# ---------- 自包含 HTML 看板 ----------
+
+def test_dashboard_served_from_same_origin() -> None:
+    """看板由同源路由提供，自动发现指标（不硬编码指标名），且不依赖外网 CDN。"""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from gylapi.health import router
+
+    app = FastAPI()
+    app.include_router(router)
+    resp = TestClient(app).get("/dashboard")
+
+    assert resp.status_code == 200
+    assert "text/html" in resp.headers["content-type"]
+    body = resp.text
+    # 通用发现逻辑：解析 TYPE/HELP、按前缀分模块、动态生成图表
+    for token in (
+        "discoverMetrics",
+        "parsePrometheus",
+        "moduleOf",
+        "bucketPercentile",
+        "drawCounterChart",
+        "drawHistogramChart",
+        "drawGaugeChart",
+        "fetchMetadata",
+        "autoChineseName",
+    ):
+        assert token in body, f"看板缺少 {token}"
+    # 单模块过滤要同时作用于卡片、图表和原始快照
+    assert "只看模块" in body
+    assert "renderRaw(parsed, selected)" in body
+    # 不能硬编码任何业务指标名——新模块注册指标后应自动出现
+    assert "gyl_scs_refresh_total" not in body
+    assert "gylapi_http_requests_total" not in body
+    # 医院内网通常无外网，不能依赖 CDN
+    assert "cdn." not in body.lower()
+    assert "https://" not in body
+
+
+def test_dashboard_uses_relative_metrics_path() -> None:
+    """数据源默认相对路径，挂在网关前缀下也能自动指向同源 /metrics。"""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from gylapi.health import router
+
+    app = FastAPI()
+    app.include_router(router)
+    body = TestClient(app).get("/dashboard").text
+    assert 'id="url" value="metrics"' in body
+    assert "return 'metrics-metadata';" in body
+
+
+def test_metrics_metadata_served_from_same_origin() -> None:
+    """中文元数据由同源接口提供，看板无需硬编码指标含义。"""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from gylapi.core.metrics import get_counter
+    from gylapi.health import router
+
+    get_counter(
+        "gyl_test_metadata_total",
+        "测试指标",
+        display_name="测试总数",
+        description="仅用于验证中文元数据接口",
+        unit="次",
+        module="test",
+    )
+
+    app = FastAPI()
+    app.include_router(router)
+    resp = TestClient(app).get("/metrics-metadata")
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["gyl_test_metadata_total"] == {
+        "display_name": "测试总数",
+        "description": "仅用于验证中文元数据接口",
+        "unit": "次",
+        "module": "test",
+    }

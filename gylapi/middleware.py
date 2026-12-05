@@ -1,0 +1,227 @@
+"""GYL 服务的请求上下文与访问日志中间件。
+
+采用纯 ASGI 实现，避免 BaseHTTPMiddleware 在流式响应/后台任务上的已知问题。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+from typing import Any, Awaitable, Callable, MutableMapping
+from urllib.parse import parse_qsl
+
+from .core.context import (
+    new_request_id,
+    reset_current_path,
+    reset_request_id,
+    set_current_path,
+    set_request_id,
+)
+from .core.exception import ErrorCode, build_error_payload
+from .core.logging import get_logger
+from .core.metrics import get_counter, get_histogram, is_available
+
+# HTTP 层指标沿用历史名 gylapi_http_*（Grafana / 既有告警依赖它）。
+REQUESTS_TOTAL = get_counter(
+    "gylapi_http_requests_total",
+    "HTTP 请求总数（按方法、路由、状态码统计）",
+    ["method", "route", "status"],
+    display_name="HTTP 请求总数",
+    description="按请求方法、路由和响应状态码统计的 HTTP 请求次数",
+    unit="次",
+    module="http",
+)
+REQUEST_DURATION = get_histogram(
+    "gylapi_http_request_duration_seconds",
+    "HTTP 请求耗时（秒）",
+    ["method", "route"],
+    display_name="HTTP 请求耗时",
+    description="按方法和路由统计的接口处理耗时分布，用于计算 P50/P95/P99",
+    unit="秒",
+    module="http",
+)
+_METRICS_ENABLED = is_available()
+
+_SAFE_REQUEST_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
+logger = get_logger("gylapi.access")
+error_logger = get_logger("gylapi.error")
+
+# 访问日志里的 User-Agent 默认压成短标识：完整 UA 串对排查几乎无用，
+# 却让每行日志都拖着 120+ 字符。GYL_LOG_ACCESS_UA=full 可恢复完整串。
+_UA_TOKEN = re.compile(r"(Edg|Chrome|Firefox|Safari|MSIE|MicroMessenger|PostmanRuntime|curl|python-requests)/?([\d.]*)", re.I)
+
+
+def _ua_label(user_agent: str) -> str:
+    mode = os.getenv("GYL_LOG_ACCESS_UA", "short").strip().lower()
+    if mode == "full":
+        return user_agent
+    if mode == "off":
+        return ""
+    match = _UA_TOKEN.search(user_agent)
+    if not match:
+        return user_agent[:40] if user_agent else ""
+    return f"{match.group(1).lower()}/{match.group(2)}" if match.group(2) else match.group(1).lower()
+
+
+# 访问日志是否打印入参：默认 on（用户可读排查用），off 完全关掉。
+# body 最多缓存 8KB、文本截断 800 字符，避免一次大文件上传把日志撑爆。
+# 字段顺序用 dict 保持，输出走 formatter 的 _compact。
+_MAX_ACCESS_BODY_BYTES = 8 * 1024
+
+
+def _body_logging_enabled() -> bool:
+    return os.getenv("GYL_LOG_ACCESS_BODY", "on").strip().lower() not in {
+        "off", "false", "0", "no",
+    }
+
+
+def _build_access_params(query_string: bytes, body_chunks: list[bytes]) -> dict[str, Any] | None:
+    """把 query string + JSON body 合成原始入参字典；无内容返回 None。"""
+    params: dict[str, Any] = {}
+    if query_string:
+        try:
+            params.update(dict(parse_qsl(query_string.decode("utf-8", "replace"))))
+        except Exception:  # noqa: BLE001 - query 解析失败不应影响访问日志
+            pass
+    raw_body = b"".join(body_chunks)[:_MAX_ACCESS_BODY_BYTES]
+    if raw_body:
+        try:
+            decoded = json.loads(raw_body.decode("utf-8", "replace"))
+            if isinstance(decoded, dict):
+                params.update(decoded)
+            else:
+                params["body"] = decoded
+        except Exception:  # noqa: BLE001 - 非 JSON body（表单/二进制）只记长度
+            params["body"] = f"<non-json {len(raw_body)}B>"
+    if not params:
+        return None
+    return params
+
+
+_Scope = MutableMapping[str, Any]
+_Receive = Callable[[], Awaitable[MutableMapping[str, Any]]]
+_Send = Callable[[MutableMapping[str, Any]], Awaitable[None]]
+
+
+class RequestContextMiddleware:
+    """生成/透传 X-Request-Id，记录访问日志，脱敏处理未捕获异常。"""
+
+    def __init__(self, app: Callable[..., Awaitable[None]]) -> None:
+        self.app = app
+
+    async def __call__(self, scope: _Scope, receive: _Receive, send: _Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        headers = dict(scope.get("headers", []))
+        raw_request_id = headers.get(b"x-request-id")
+        request_id = raw_request_id.decode("latin-1") if raw_request_id else ""
+        if not _SAFE_REQUEST_ID.fullmatch(request_id):
+            request_id = new_request_id()
+
+        token = set_request_id(request_id)
+        # 把当前路径放进 contextvar，业务日志（如脱敏异常文案）可直接读取，
+        # 无需在每个路由签名里透传 request。注意这里只有原始 path（路由模板
+        # 要匹配后才有），但对定位接口已足够。
+        path_token = set_current_path(scope.get("path", ""))
+        started = time.perf_counter()
+        status_code = 500
+        response_started = False
+        user_agent = headers.get(b"user-agent", b"").decode("latin-1", errors="replace")
+        client = scope.get("client")
+        client_ip = client[0] if client else ""
+
+        # 旁路记录请求体：只在开关打开且 body 未超阈值时缓存分片，
+        # 转发给下游的 message 原样返回，不改变 FastAPI 对 body 的消费语义。
+        body_chunks: list[bytes] = []
+        cached_body_bytes = 0
+
+        async def receive_wrapper() -> MutableMapping[str, Any]:
+            nonlocal cached_body_bytes
+            message = await receive()
+            if _body_logging_enabled() and message["type"] == "http.request":
+                chunk = message.get("body", b"")
+                if cached_body_bytes < _MAX_ACCESS_BODY_BYTES:
+                    body_chunks.append(chunk)
+                    cached_body_bytes += len(chunk)
+            return message
+
+        async def send_wrapper(message: MutableMapping[str, Any]) -> None:
+            nonlocal status_code, response_started
+            if message["type"] == "http.response.start":
+                status_code = int(message["status"])
+                response_started = True
+                message_headers = [
+                    (key, value)
+                    for key, value in message.get("headers", [])
+                    if key.lower() != b"x-request-id"
+                ]
+                message_headers.append((b"x-request-id", request_id.encode("latin-1")))
+                message["headers"] = message_headers
+            await send(message)
+
+        try:
+            await self.app(scope, receive_wrapper, send_wrapper)
+        except Exception:
+            error_logger.exception(
+                "unhandled_exception",
+                extra={
+                    "event": "unhandled_exception",
+                    "method": scope.get("method", ""),
+                    "path": scope.get("path", ""),
+                },
+            )
+            if not response_started:
+                body = json.dumps(
+                    build_error_payload(
+                        ErrorCode.INTERNAL_ERROR, "服务内部错误"
+                    ),
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                await send_wrapper(
+                    {
+                        "type": "http.response.start",
+                        "status": 500,
+                        "headers": [(b"content-type", b"application/json; charset=utf-8")],
+                    }
+                )
+                await send_wrapper(
+                    {"type": "http.response.body", "body": body, "more_body": False}
+                )
+        finally:
+            duration_ms = round((time.perf_counter() - started) * 1000, 2)
+            route_obj = scope.get("route")
+            route_label = getattr(route_obj, "path", None) or "unmatched"
+            if _METRICS_ENABLED:
+                try:
+                    REQUESTS_TOTAL.labels(
+                        scope.get("method", ""), route_label, str(status_code)
+                    ).inc()
+                    REQUEST_DURATION.labels(
+                        scope.get("method", ""), route_label
+                    ).observe(duration_ms / 1000.0)
+                except Exception:  # noqa: BLE001 - 指标旁路，不影响响应
+                    pass
+            access_extra: dict[str, Any] = {
+                "event": "http_access",
+                "method": scope.get("method", ""),
+                # path 与 route 在绝大多数路由上完全一致（本服务无带参路径），
+                # 只保留实际 path；route 仍用于 Prometheus 标签聚合。
+                "path": scope.get("path", ""),
+                "status": status_code,
+                "duration_ms": duration_ms,
+                "client_ip": client_ip,
+            }
+            if _body_logging_enabled():
+                params = _build_access_params(scope.get("query_string", b""), body_chunks)
+                if params is not None:
+                    access_extra["params"] = params
+            ua_label = _ua_label(user_agent)
+            if ua_label:
+                access_extra["user_agent"] = ua_label
+            logger.info("http_access", extra=access_extra)
+            reset_current_path(path_token)
+            reset_request_id(token)

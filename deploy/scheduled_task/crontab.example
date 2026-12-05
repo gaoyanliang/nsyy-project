@@ -1,0 +1,50 @@
+# ============================================================
+# GYL 定时任务 —— 普通用户 crontab（无需 sudo）
+# 安装：crontab deploy/scheduled_task/crontab.example
+#   或：crontab -e 后把下面对应行粘贴进去（不要加 -u，那需要 root）
+#
+# 独立进程，不进 gunicorn worker；timeout 补上超时控制；
+# Redis 锁继续兜底防重叠。切流铁律：先注释老行，再启用新行。
+# 注意：医生职称同步老实现不是 crontab，而是老 Flask 进程内的 APScheduler
+# （gylmodules/gylschedule_task.py 的 fetch_doctor_title add_job），必须一并注释。
+#
+# 路径约定（单目录部署）：项目根 /home/gyl/ns_service，
+# Python /home/gyl/.conda/envs/312/bin/python，配置在项目内 config/，
+# 日志在 /home/gyl/ns_service/logs/（无需 /var/log 写权限）。
+# ============================================================
+
+# ---- 交接班调度：每 30 分钟 ----
+# timeout 900：超过 15 分钟直接杀掉，避免卡死进程残留到下一轮
+# GYL_CONFIG_DIR：与在线服务共用配置目录，切环境只改 gyl.env.active
+# GYL_LOG_DIR：任务日志写到项目内 logs/（无 sudo 也能写）
+*/30 * * * * cd /home/gyl/ns_service && GYL_CONFIG_DIR=/home/gyl/ns_service/config GYL_LOG_DIR=/home/gyl/ns_service/logs timeout 900 /home/gyl/.conda/envs/312/bin/python -m gylapi.api.shift_change.task >> /home/gyl/ns_service/logs/scheduled_task.log 2>&1
+
+# ---- 交接班医生职称同步：每天 00:15 / 12:15 / 20:15 ----
+# 替代老系统 APScheduler 的 fetch_doctor_title job；启用前先注释老 add_job。
+# 只读 HIS PG + 写 Redis，不依赖业务 MySQL；timeout 300 足够。
+15 0,12,20 * * * cd /home/gyl/ns_service && GYL_CONFIG_DIR=/home/gyl/ns_service/config GYL_LOG_DIR=/home/gyl/ns_service/logs timeout 300 /home/gyl/.conda/envs/312/bin/python -m gylapi.api.shift_change.doctor_title_task >> /home/gyl/ns_service/logs/scheduled_task.log 2>&1
+
+# ---- discharge_risk 自动同步：每天 02:00 ----
+# 从 HIS PG 拉两天内出院患者，按四元组幂等入库评分。
+# 若需更及时，可改成每 6 小时：0 */6 * * *
+# timeout 600：超过 10 分钟直接杀掉
+0 2 * * * cd /home/gyl/ns_service && GYL_CONFIG_DIR=/home/gyl/ns_service/config GYL_LOG_DIR=/home/gyl/ns_service/logs timeout 600 /home/gyl/.conda/envs/312/bin/python -m gylapi.api.discharge_risk.auto_sync >> /home/gyl/ns_service/logs/scheduled_task.log 2>&1
+
+# ---- 交接班刷新 worker：仅当 GYL_SCS_REFRESH_ASYNC=true 时启用 ----
+# 每分钟消费一次 /refresh_shift_data 投递的后台任务；worker 自带 Redis 锁，
+# 多实例不会并发消费。默认同步模式不需要这一行。
+# * * * * * cd /home/gyl/ns_service && GYL_CONFIG_DIR=/home/gyl/ns_service/config GYL_LOG_DIR=/home/gyl/ns_service/logs timeout 120 /home/gyl/.conda/envs/312/bin/python -m gylapi.api.shift_change.refresh_queue >> /home/gyl/ns_service/logs/scheduled_task.log 2>&1
+
+# ---- 老系统行（启用上面两行前必须全部注释）----
+# 原 DR 行形如：
+# */30 * * * * cd /home/gyl/312 && python3 gylmodules/discharge_risk/auto_sync.py >> /var/log/gyl/dr_auto_sync.log 2>&1
+# 原交接班定时行同样注释。按生产上实际内容处理，不要只留注释副本。
+# 医生职称同步还要注释老 Flask 进程内的 APScheduler 行：
+# gylmodules/gylschedule_task.py: gylmodule_scheduler.add_job(fetch_doctor_title, ...)
+
+# ---- 在线服务开机自启（用户级，无需 sudo）----
+# 服务器重启后由 crontab 拉起 gylapi；老 Flask（含 gyl_forward）仍由
+# reboot_auto_start.sh 启动，两者互不影响。手动启停用 deploy/gyl/start_gylapi.sh
+# 与 stop_gylapi.sh；@reboot 行只在开机时执行一次，进程挂了不会自动拉起。
+# 用 bash 调用，不依赖脚本执行位（新拷入的脚本常缺 x 位）
+# @reboot cd /home/gyl/ns_service && bash deploy/gyl/start_gylapi.sh >> /home/gyl/ns_service/logs/gylapi-cron.log 2>&1

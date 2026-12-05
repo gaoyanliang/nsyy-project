@@ -1,0 +1,32 @@
+[
+  [
+    "/dashboard",
+    [
+      "GET"
+    ]
+  ],
+  [
+    "/health/liveness",
+    [
+      "GET"
+    ]
+  ],
+  [
+    "/health/readiness",
+    [
+      "GET"
+    ]
+  ],
+  [
+    "/metrics",
+    [
+      "GET"
+    ]
+  ],
+  [
+    "/metrics-metadata",
+    [
+      "GET"
+    ]
+  ]
+]

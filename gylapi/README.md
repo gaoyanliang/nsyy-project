@@ -1,0 +1,149 @@
+# gylapi 上线步骤清单
+
+从老 Flask `main.py` 渐进迁移到 FastAPI `gylapi` 的上线操作清单。**按顺序执行，每步打勾再进入下一步。**
+
+详细的方案说明见：
+- 在线服务启停 / 配置 / 指标看板：[`deploy/gyl/README.md`](../deploy/gyl/README.md)
+- 定时任务切换：[`deploy/scheduled_task/README.md`](../deploy/scheduled_task/README.md)
+
+> 边界：`main_mz.py`（门诊，6094）完全独立，**整个上线过程不要碰它**。`pre_hospital_system` / `questionnaire` 尚未迁移，不在本次范围。
+
+---
+
+## 步骤 0：确认端口约定（已配置好）
+
+| 项 | 值 | 来源 |
+|---|---|---|
+| 本地直跑 | `127.0.0.1:8083` | `gunicorn_conf.py` 的 `bind = os.getenv("GYL_BIND", "127.0.0.1:8083")`，本地不设 `GYL_BIND` 时回落默认值 |
+| 线上 gunicorn | `127.0.0.1:6099` | `start_gylapi.sh` 里 `export GYL_BIND="127.0.0.1:6099"` |
+| 老系统转发目标 | `http://127.0.0.1:6099` | `config/gyl.env.prod` 的 `GYL_FORWARD_TARGET` |
+| 健康检查探活 | `6099` | `healthcheck.sh` 默认值 |
+
+- [ ] 确认线上三处端口一致（gunicorn 监听、转发目标、探活）。`main.py:183` 直跑分支的 `port=8083` 是本地默认值，线上走 gunicorn 不受它影响。
+- [ ] 若临时用其他端口探活，用 `GYL_PORT=<端口> ./deploy/gyl/healthcheck.sh` 覆盖。
+
+---
+
+## 步骤 1：代码与依赖
+
+- [ ] 代码已更新到目标版本（固定单目录 `/home/gyl/ns_service`，发布只覆盖代码，**不要动 `config/` 和 `logs/`**）
+- [ ] 在真实 Python 3.12 环境复核 `requirements_gyl.lock` 无变化
+- [ ] conda 312 环境依赖齐全（**曾因缺包导致 worker 全部启动失败**）：
+  ```bash
+  /home/gyl/.conda/envs/312/bin/python -m pip install \
+    "gunicorn>=22,<24" "uvicorn[standard]>=0.34,<1" \
+    "pydantic-settings>=2.5,<3" "prometheus-client>=0.20,<1"
+  ```
+  不带 `--upgrade`，避免升级现有 FastAPI / Flask 依赖。完整依赖清单见 `requirements_gyl.in`。
+- [ ] 验证依赖可导入：
+  ```bash
+  /home/gyl/.conda/envs/312/bin/python -c "import gunicorn, pydantic_settings, prometheus_client; print('OK')"
+  ```
+- [ ] 脚本有执行位（拷贝后常丢失，报 `Permission denied` 就补一次）：
+  ```bash
+  chmod +x /home/gyl/ns_service/deploy/gyl/*.sh
+  ```
+
+## 步骤 2：配置
+
+- [ ] `config/gyl.env.active` 内容为 `GYL_ENV=prod`（当前本地文件是 `local`，线上务必确认）
+  - 项目里**没有** `example` 模板，也**不需要**生成；上线时由运维把填好的 `gyl.env.active` / `gyl.env.local` / `gyl.env.prod` 三份文件直接上传到 `/home/gyl/ns_service/config/` 即可
+- [ ] `config/gyl.env.prod` 已按线上真实值填好：DB / Redis / 三大 HIS / 签名凭据 / `GYL_LOG_DIR=/home/gyl/ns_service/logs`
+- [ ] 确认域开关与灰度计划一致（prod 当前值）：
+  | 开关 | 当前值 | 含义 |
+  |---|---|---|
+  | `GYL_FEATURE_APP_VERSION` | `true` | 新版接管 |
+  | `GYL_FEATURE_DISCHARGE_RISK` | `false` | **DR 仍走老实现** |
+  | `GYL_FEATURE_SHIFT_CHANGE` | `true` | 新版接管 |
+  | `GYL_FORWARD_ENABLED` | `true` | 老 Flask 转发总开关 |
+  | `GYL_FORWARD_DISCHARGE_RISK` | `false` | DR 不转发 |
+  - 逐域灰度：一次只把一个域从 `false` 切到 `true`，观察无异常再切下一个
+- [ ] `GYL_SCS_REFRESH_ASYNC=true`（prod 当前值）→ 异步刷新已启用，**必须启用 `refresh_queue` worker 的 cron 行**，否则 HTTP 投递的任务没人消费
+- [ ] `logs/` 目录存在且可写；`logs/prometheus_multiproc/` 由启动脚本自动创建
+
+## 步骤 3：启动在线服务
+
+```bash
+cd /home/gyl/ns_service
+./deploy/gyl/stop_gylapi.sh
+./deploy/gyl/start_gylapi.sh
+./deploy/gyl/healthcheck.sh
+```
+
+- [ ] 启动后 `healthcheck.sh` 返回 `gylapi healthy`（liveness + readiness 都 200）
+- [ ] 重复执行 `start_gylapi.sh` 不会重复拉起（PID 幂等）
+- [ ] 查看启动日志无异常：`tail -n 100 logs/gylapi-stdout.log`
+- [ ] 确认未影响 `main_mz.py:6094` 和老 Flask `8080/6092`
+
+## 步骤 4：验证
+
+- [ ] `/health/ready` 返回的 `env` 为 `prod`，各探针状态正常（DB / Redis / SCS 依赖）
+  ```bash
+  curl -s http://127.0.0.1:6099/health/readiness   # 端口按步骤 0 的结论调整
+  ```
+- [ ] 指标可访问：`curl -s http://127.0.0.1:6099/metrics | head`，确认 4 个 worker 的 `gylapi_http_*` 计数都在（多进程聚合生效）
+- [ ] 指标中文元数据：`curl -s http://127.0.0.1:6099/metrics-metadata`
+- [ ] 看板可打开：`http://<host>:6099/dashboard`，「只看模块」下拉能列出 `scs` / `http` 等
+- [ ] 各迁移域抽查 1-2 个真实接口，对比新旧响应契约（`code` / `data` / `res` 结构）一致
+- [ ] 确认路由快照无意外变化（新增路由需 `GYL_UPDATE_SNAPSHOTS=1` 显式更新，不要自动吞掉）
+
+## 步骤 5：定时任务切换（切流铁律）
+
+**必须先注释老任务，再启用新任务；两边同时跑会双写。**
+
+- [ ] 注释老 crontab 行（按生产实际内容）：
+  ```bash
+  # */30 * * * * cd /home/gyl/312 && python3 ... auto_sync.py ...
+  ```
+- [ ] **医生职称同步**：老实现是老 Flask 进程内的 APScheduler（`gylmodules/gylschedule_task.py:321` 的 `add_job(fetch_doctor_title, ...)`），不是 crontab。启用新 cron 前必须注释该行**并重启老 Flask 服务**
+- [ ] 安装新 crontab（普通用户，不加 `-u`）：`crontab deploy/scheduled_task/crontab.example` 或 `crontab -e`，用 `crontab -l` 确认
+- [ ] 手动跑一次三个入口，退出码均为 0：
+  ```bash
+  cd /home/gyl/ns_service
+  export GYL_CONFIG_DIR=/home/gyl/ns_service/config GYL_LOG_DIR=/home/gyl/ns_service/logs
+  /home/gyl/.conda/envs/312/bin/python -m gylapi.api.shift_change.task
+  /home/gyl/.conda/envs/312/bin/python -m gylapi.api.shift_change.doctor_title_task
+  /home/gyl/.conda/envs/312/bin/python -m gylapi.api.discharge_risk.auto_sync
+  ```
+- [ ] 异步刷新启用时，确认 `refresh_queue` worker 的 cron 行已开（每分钟驱动）
+- [ ] 观察 1-2 个调度周期，确认无双写、无超时，再彻底删除老行
+  - `tail -n 100 logs/scheduled_task.log`（import 期报错 / timeout 杀进程）
+  - `tail -n 100 logs/gylapi.log`（业务结构化日志）
+
+## 步骤 6：灰度切流（外部运维）
+
+- [ ] 外部网关已配置 `/gyl/*` 按域分流到内部服务；**本项目不产出网关配置**
+- [ ] 按域逐个放流量，每个域观察一段时间再放下一个
+- [ ] 确认运维已验证网关回切路径（见下方回滚）
+
+## 步骤 7：观察与回滚
+
+上线后重点观察：错误率、接口耗时分位数、分科室失败数、队列积压、定时任务退出码。
+
+**回滚路径：**
+
+| 场景 | 操作 |
+|---|---|
+| 单个域异常 | 把该域的 `GYL_FEATURE_*` 和 `GYL_FORWARD_*` 改回 `false`，**老 Flask 侧热重载即时生效**；gylapi 侧需重启 |
+| 新服务整体异常 | 外部网关把 `/gyl/*` 切回老 Flask `8080/6092`（本目录不操作网关） |
+| 定时任务双写 / 异常 | 注释新 cron 行、恢复老行；医生职称同步还要恢复老 APScheduler 并重启老服务 |
+| 应用版本回退 | 覆盖回上一版代码后 `stop_gylapi.sh` → `start_gylapi.sh` → `healthcheck.sh`；**不要覆盖 `config/` 和 `logs/`** |
+
+---
+
+## 已踩过的坑（重点复查）
+
+1. **缺依赖**：conda 312 没装 `pydantic-settings` / `prometheus-client`，worker 启动即失败（退出码 3），且 `worker_exit` 钩子会再抛一个异常掩盖主因。
+2. **执行位丢失**：脚本拷到服务器后没有 `x` 位，需 `chmod +x` 或用 `bash xxx.sh` 调用。
+3. **端口不一致**：曾因 gunicorn 写死 8083、转发/探活用 6099 导致上线失败；现已通过 `GYL_BIND` 区分本地 8083 / 线上 6099，上线前仍按步骤 0 核对三处一致。
+4. **配置模板不存在**：`config/` 下没有 `*.example`，别照着过时文档 `cp`。
+5. **异步刷新没人消费**：`GYL_SCS_REFRESH_ASYNC=true` 时必须同时启用 `refresh_queue` worker。
+6. **医生职称双写**：老实现是 APScheduler 不是 crontab，必须注释+重启老服务。
+7. **配置漂移**：4 个 worker 各自在读配置时取快照；改配置必须重启全部 worker 才一致（`gyl_forward` 侧则每请求热重载）。
+
+## 本地验证（上线前先在本地过一遍）
+
+```bash
+python -m pytest gylapi/tests -q
+python -m compileall -q gylapi
+```
