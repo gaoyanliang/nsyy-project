@@ -51,6 +51,7 @@ def env_file(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
         "GYL_FORWARD_APP_VERSION",
         "GYL_FORWARD_DISCHARGE_RISK",
         "GYL_FORWARD_SHIFT_CHANGE",
+        "GYL_FORWARD_HOSPITAL_CLASS",
         "GYL_FORWARD_TARGET",
         "GYL_FORWARD_CONNECT_TIMEOUT",
         "GYL_FORWARD_READ_TIMEOUT",
@@ -74,6 +75,7 @@ def test_file_values_are_loaded(env_file: Path) -> None:
             [
                 "GYL_FORWARD_ENABLED=true",
                 "GYL_FORWARD_SHIFT_CHANGE=true",
+                "GYL_FORWARD_HOSPITAL_CLASS=true",
                 "GYL_FORWARD_TARGET=http://127.0.0.1:8083/",
                 "GYL_FORWARD_CONNECT_TIMEOUT=1.5",
                 "GYL_FORWARD_READ_TIMEOUT=45",
@@ -84,6 +86,7 @@ def test_file_values_are_loaded(env_file: Path) -> None:
     )
     assert config.forwarding_enabled() is True
     assert config.domain_enabled("SHIFT_CHANGE") is True
+    assert config.domain_enabled("HOSPITAL_CLASS") is True
     assert config.target_base_url() == "http://127.0.0.1:8083"
     assert config.connect_timeout() == 1.5
     assert config.read_timeout() == 45.0
@@ -122,6 +125,7 @@ def test_missing_keys_fall_back_to_defaults(env_file: Path) -> None:
     assert config.domain_enabled("APP_VERSION") is False
     assert config.domain_enabled("DISCHARGE_RISK") is False
     assert config.domain_enabled("SHIFT_CHANGE") is False
+    assert config.domain_enabled("HOSPITAL_CLASS") is False
     assert config.target_base_url() == "http://127.0.0.1:8083"
     assert config.connect_timeout() == 2.0
     assert config.read_timeout() == 30.0

@@ -29,3 +29,8 @@ def include_domains(app: FastAPI) -> None:
         from .shift_change.router import router as scs_router
 
         app.include_router(scs_router)
+
+    if domain_enabled("HOSPITAL_CLASS"):
+        from .hospital_class.router import router as hosp_class_router
+
+        app.include_router(hosp_class_router)

@@ -22,6 +22,7 @@ from gyl_forward.rules import (
     APP_VERSION,
     DISCHARGE_RISK,
     SHIFT_CHANGE,
+    HOSPITAL_CLASS,
     SHIFT_CHANGE_NOT_MIGRATED,
     count_by_domain,
     match_rule,
@@ -57,6 +58,7 @@ def reset_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "GYL_FORWARD_APP_VERSION",
         "GYL_FORWARD_DISCHARGE_RISK",
         "GYL_FORWARD_SHIFT_CHANGE",
+        "GYL_FORWARD_HOSPITAL_CLASS",
         "GYL_FORWARD_TARGET",
         "GYL_FORWARD_CONNECT_TIMEOUT",
         "GYL_FORWARD_READ_TIMEOUT",
@@ -123,6 +125,7 @@ def test_whitelist_counts_and_domains() -> None:
         APP_VERSION: 2,
         DISCHARGE_RISK: 8,
         SHIFT_CHANGE: 30,
+        HOSPITAL_CLASS: 1,
     }
 
 
@@ -158,6 +161,7 @@ def test_all_migrated_paths_match() -> None:
         ("POST", "/gyl/scs/vip_list", SHIFT_CHANGE),
         ("POST", "/gyl/scs/sign", SHIFT_CHANGE),
         ("POST", "/gyl/scs/refresh_shift_data", SHIFT_CHANGE),
+        ("POST", "/gyl/hosp_class/v1", HOSPITAL_CLASS),
     ]
     for method, path, domain in migrated:
         rule = match_rule(method, path)

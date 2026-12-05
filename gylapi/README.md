@@ -6,7 +6,21 @@
 - 在线服务启停 / 配置 / 指标看板：[`deploy/gyl/README.md`](../deploy/gyl/README.md)
 - 定时任务切换：[`deploy/scheduled_task/README.md`](../deploy/scheduled_task/README.md)
 
-> 边界：`main_mz.py`（门诊，6094）完全独立，**整个上线过程不要碰它**。`pre_hospital_system` / `questionnaire` 尚未迁移，不在本次范围。
+> 边界：`main_mz.py`（门诊，6094）完全独立，**整个上线过程不要碰它**。`pre_hospital_system` / `questionnaire` / `group` / `file_system` / `eye_util` 尚未迁移，不在本次范围。
+
+## 已迁移域
+
+| 域 | 路由 | 开关 | 备注 |
+|---|---|---|---|
+| `app_version` | 1 | `GYL_FEATURE_APP_VERSION` / `GYL_FORWARD_APP_VERSION` | |
+| `discharge_risk` | 8 | `GYL_FEATURE_DISCHARGE_RISK` / `GYL_FORWARD_DISCHARGE_RISK` | |
+| `shift_change` | 17 | `GYL_FEATURE_SHIFT_CHANGE` / `GYL_FORWARD_SHIFT_CHANGE` | |
+| `hospital_class`（院内讲座） | 1（type 分发 12 操作） | `GYL_FEATURE_HOSPITAL_CLASS` / `GYL_FORWARD_HOSPITAL_CLASS` | 已开启切流；回滚时双开关同时改 false |
+
+`hospital_class` 灰度要点：
+- 路由 `POST /gyl/hosp_class/v1`，与老系统同路径；关闭时流量仍走老 Flask。
+- 报表 `sign_in` 类型需配置 OA 库凭据（`GYL_DOCTOR_SYNC_DB_HOST/USER/PASSWORD/DATABASE`，与医生同步共用）；未配置时该类型明确失败，其余 11 种操作不受影响。
+- 通知为旁路（失败只记日志，不影响主流程）；SQL 已全量参数化，无进程内可变状态（多 worker 安全）。
 
 ---
 
@@ -55,8 +69,10 @@
   | `GYL_FEATURE_APP_VERSION` | `true` | 新版接管 |
   | `GYL_FEATURE_DISCHARGE_RISK` | `false` | **DR 仍走老实现** |
   | `GYL_FEATURE_SHIFT_CHANGE` | `true` | 新版接管 |
+  | `GYL_FEATURE_HOSPITAL_CLASS` | `true` | 院内讲座由新版接管；回滚改 false |
   | `GYL_FORWARD_ENABLED` | `true` | 老 Flask 转发总开关 |
   | `GYL_FORWARD_DISCHARGE_RISK` | `false` | DR 不转发 |
+  | `GYL_FORWARD_HOSPITAL_CLASS` | `true` | 院内讲座转发已开启，回滚时与 feature 开关成对关闭 |
   - 逐域灰度：一次只把一个域从 `false` 切到 `true`，观察无异常再切下一个
 - [ ] `GYL_SCS_REFRESH_ASYNC=true`（prod 当前值）→ 异步刷新已启用，**必须启用 `refresh_queue` worker 的 cron 行**，否则 HTTP 投递的任务没人消费
 - [ ] `logs/` 目录存在且可写；`logs/prometheus_multiproc/` 由启动脚本自动创建

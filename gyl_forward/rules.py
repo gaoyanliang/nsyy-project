@@ -16,6 +16,7 @@ from dataclasses import dataclass
 APP_VERSION = "APP_VERSION"
 DISCHARGE_RISK = "DISCHARGE_RISK"
 SHIFT_CHANGE = "SHIFT_CHANGE"
+HOSPITAL_CLASS = "HOSPITAL_CLASS"
 
 
 @dataclass(frozen=True)
@@ -76,6 +77,8 @@ RULES: tuple[ForwardRule, ...] = (
     _rule(SHIFT_CHANGE, "POST", r"/gyl/scs/vip_list"),
     _rule(SHIFT_CHANGE, "POST", r"/gyl/scs/sign"),
     _rule(SHIFT_CHANGE, "POST", r"/gyl/scs/refresh_shift_data"),
+    # ---------------- hospital_class（1 条，type 字段分发 12 种操作）----------------
+    _rule(HOSPITAL_CLASS, "POST", r"/gyl/hosp_class/v1"),
 )
 
 # shift_change 已全部迁移；保留空元组以兼容测试与文档自检。
@@ -99,5 +102,5 @@ def to_upstream_path(path: str) -> str:
 def count_by_domain() -> dict[str, int]:
     return {
         domain: sum(1 for rule in RULES if rule.domain == domain)
-        for domain in (APP_VERSION, DISCHARGE_RISK, SHIFT_CHANGE)
+        for domain in (APP_VERSION, DISCHARGE_RISK, SHIFT_CHANGE, HOSPITAL_CLASS)
     }
