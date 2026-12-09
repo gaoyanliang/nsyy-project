@@ -14,6 +14,8 @@
     GYL_LOG_BACKUPS        保留轮转文件数，默认 10
     GYL_LOG_CONSOLE_FORMAT 控制台格式 text/json，默认 text（人眼可读）
     GYL_LOG_FILE_FORMAT    文件格式 json/text，默认 json（机器可索引）
+    GYL_LOG_COMPACT        JSON 精简：on(默认) 省去 logger/service/env/host 等固定字段；
+                           WARNING+ 仍保留 module/func/line 便于排障。off 恢复全字段
     GYL_LOG_ACCESS_UA      访问日志 User-Agent：short(默认)/full/off（middleware 读取）
     GYL_LOG_ACCESS_BODY    访问日志是否打印入参：on(默认)/off（middleware 读取）
     GYL_SERVICE_NAME       服务名字段，默认 gylapi
@@ -156,6 +158,12 @@ def _short_logger(name: str) -> str:
     return name
 
 
+def _enabled_flag(raw: str | None, default: bool) -> bool:
+    if raw is None:
+        return default
+    return raw.strip().lower() not in {"off", "false", "0", "no"}
+
+
 @dataclass(frozen=True)
 class LogConfig:
     level: str = "INFO"
@@ -165,6 +173,7 @@ class LogConfig:
     backups: int = 10
     console_format: str = "text"
     file_format: str = "json"
+    compact: bool = True
     service_name: str = "gylapi"
     env: str = "unknown"
 
@@ -186,6 +195,7 @@ class LogConfig:
             file_format=_normalize_format(
                 os.getenv("GYL_LOG_FILE_FORMAT"), legacy_format or "json"
             ),
+            compact=_enabled_flag(os.getenv("GYL_LOG_COMPACT"), True),
             service_name=os.getenv("GYL_SERVICE_NAME", "gylapi"),
             env=os.getenv("GYL_ENV", "unknown"),
         )
@@ -200,21 +210,35 @@ class JsonFormatter(logging.Formatter):
         self._hostname = hostname
 
     def format(self, record: logging.LogRecord) -> str:
+        # 精简模式：固定值字段（logger/service/host/message）每行都一样，
+        # event 已表达事件名、message 与之重复；WARNING+ 才带代码定位字段。
+        # env/pid 保留：多环境/多 worker 聚合时用于区分来源。
+        compact = self._config.compact
         payload: dict[str, Any] = {
             "ts": datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat(),
             "level": record.levelname,
             "event": _event_of(record) or "log",
-            "logger": record.name,
-            "message": record.getMessage(),
             "request_id": get_request_id(),
-            "service": self._config.service_name,
             "env": self._config.env,
-            "host": self._hostname,
             "pid": record.process,
-            "module": record.module,
-            "func": record.funcName,
-            "line": record.lineno,
         }
+        if not compact:
+            payload.update(
+                {
+                    "logger": record.name,
+                    "message": record.getMessage(),
+                    "service": self._config.service_name,
+                    "host": self._hostname,
+                }
+            )
+        if not compact or record.levelno >= logging.WARNING:
+            payload.update(
+                {
+                    "module": record.module,
+                    "func": record.funcName,
+                    "line": record.lineno,
+                }
+            )
 
         for key, value in record.__dict__.items():
             if key not in _RESERVED_LOGRECORD_KEYS and not key.startswith("_"):

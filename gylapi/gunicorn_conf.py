@@ -52,11 +52,20 @@ max_requests = 2000
 max_requests_jitter = 200
 preload_app = False
 accesslog = None
-errorlog = "-"
+# gunicorn/uvicorn 自身日志（启动、worker 生命周期）写到独立文件，
+# 不再与 gylapi 结构化日志混在 stdout。本地未设 GYL_LOG_DIR 时仍走 stderr。
+_log_dir = os.getenv("GYL_LOG_DIR", "")
+errorlog = str(Path(_log_dir) / "gunicorn.log") if _log_dir else "-"
 loglevel = "info"
 
 logconfig_dict = {
     "version": 1,
     "disable_existing_loggers": False,
     "root": {"level": "INFO", "handlers": []},
+    # uvicorn.access 会经 UvicornWorker 打进 errorlog，与 gylapi 的
+    # http_access 重复；这里显式关掉（业务访问日志由 middleware 统一输出）。
+    "loggers": {
+        "uvicorn.access": {"level": "WARNING", "propagate": False, "handlers": []},
+        "uvicorn.error": {"level": "INFO", "propagate": False, "handlers": []},
+    },
 }

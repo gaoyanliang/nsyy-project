@@ -155,8 +155,9 @@ class _LegacyRedisAdapter:
     """redis-py 模块代理（兼容入口）。
 
     让 ``redis.ConnectionPool(...)`` 与 ``redis.Redis(...)`` 保持旧写法，
-    同时把连接参数统一注入 ``GYL_*`` 配置、去掉当前 redis-py 已不支持的
-    ``protocol`` 参数。
+    同时把连接参数统一注入 ``GYL_*`` 配置，并强制 ``protocol=2``（RESP2）。
+    redis-py 8.x 支持 protocol 参数且默认改为 RESP3（连接发 ``HELLO 3``），
+    但服务端 Redis < 6.0 不支持该命令，故此处显式锁 RESP2。
     """
 
     @staticmethod
@@ -181,7 +182,9 @@ class _LegacyRedisAdapter:
         password = settings.redis_password.get_secret_value()
         if password:
             kwargs["password"] = password
-        kwargs.pop("protocol", None)  # redis-py 8.x 不再支持 RESP3 选择参数
+        # 强制 RESP2：redis-py 8.x 默认 RESP3 会发 HELLO 3，旧版 Redis 不支持。
+        # 调用方即便传入 protocol 也以 2 为准，保证两条连接入口行为一致。
+        kwargs["protocol"] = 2
         return redis_lib.ConnectionPool(**kwargs)
 
     @staticmethod

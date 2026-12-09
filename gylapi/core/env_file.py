@@ -25,7 +25,7 @@
 优先级：**环境变量 > 配置文件 > 代码默认值**。
 - 环境变量已存在时保留原值：部署侧可用 systemd EnvironmentFile 做紧急回滚，
   测试用 monkeypatch.setenv 也照常生效。
-- 域开关显式写在文件里（见 config/gyl.env.example），不再依赖代码隐式默认值。
+- 域开关显式写在 gyl.env.local / gyl.env.prod 里，不再依赖代码隐式默认值。
 
 热重载：文件按 (mtime_ns, size, inode) 检测变更，变化时重新加载。
 注意路由是在 create_app() 启动时装配的，feature flag 热改后需重启进程
@@ -83,9 +83,14 @@ def selected_env() -> str:
 
 
 def config_dir() -> Path:
-    """配置目录：GYL_CONFIG_DIR 可覆盖，用于双目录部署共用同一份配置。"""
+    """配置目录：GYL_CONFIG_DIR 可覆盖，用于双目录部署共用同一份配置。
+
+    与 gyl_forward.config._config_dir() 一致：部署侧把默认值写成字符串时也强制转 Path。
+    """
     raw = os.getenv(_CONFIG_DIR_ENV)
-    return Path(raw).expanduser() if raw else _DEFAULT_CONFIG_DIR
+    if raw:
+        return Path(raw).expanduser()
+    return Path(_DEFAULT_CONFIG_DIR)
 
 
 def active_env_path() -> Path:

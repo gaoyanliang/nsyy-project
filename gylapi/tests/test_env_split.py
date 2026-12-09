@@ -170,3 +170,15 @@ def test_switch_env_by_editing_active_file(clean_env) -> None:
     (tmp_dir / "gyl.env.active").write_text("GYL_ENV=prod\n", encoding="utf-8")
     assert env_file.config_path().name == "gyl.env.prod"
     assert forward_config._config_path().name == "gyl.env.prod"
+
+
+def test_string_default_config_dir_is_normalized(clean_env) -> None:
+    """部署侧把默认目录写成字符串时，两个加载器都强制转成 Path。"""
+    clean_env.delenv("GYL_CONFIG_DIR", raising=False)
+    clean_env.setattr(env_file, "_DEFAULT_CONFIG_DIR", "/home/gyl/ns_service/config")
+    clean_env.setattr(forward_config, "_DEFAULT_CONFIG_DIR", "/home/gyl/ns_service/config")
+    expected = Path("/home/gyl/ns_service/config")
+    assert env_file.config_dir() == expected
+    assert forward_config._config_dir() == expected
+    assert env_file.active_env_path() == expected / "gyl.env.active"
+    assert forward_config._active_env_path() == expected / "gyl.env.active"

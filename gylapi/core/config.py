@@ -213,7 +213,12 @@ class Settings(BaseSettings):
         }
 
     def redis_connect_kwargs(self) -> dict[str, Any]:
-        """生成 redis.Redis 参数；口令在此处才解包。"""
+        """生成 redis.Redis 参数；口令在此处才解包。
+
+        ``protocol=2`` 强制 RESP2：redis-py 8.x 默认走 RESP3（连接时发
+        ``HELLO 3``），而本项目服务端 Redis < 6.0 不支持该命令，会抛
+        ``unknown command 'HELLO'``。显式锁 RESP2 与旧系统行为一致。
+        """
         kwargs: dict[str, Any] = {
             "host": self.redis_host,
             "port": self.redis_port,
@@ -222,6 +227,7 @@ class Settings(BaseSettings):
             "socket_connect_timeout": self.redis_connect_timeout,
             "max_connections": self.redis_max_connections,
             "decode_responses": True,
+            "protocol": 2,
         }
         password = self.redis_password.get_secret_value()
         if password:

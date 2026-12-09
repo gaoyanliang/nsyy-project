@@ -72,12 +72,44 @@ def test_json_log_formatter_contains_request_id_and_sanitizes() -> None:
         record.nested = {"token": "<test-value>", "safe": "ok"}
         payload = json.loads(formatter.format(record))
         assert payload["request_id"] == "req-42"
-        assert payload["service"] == "gylapi"
+        # 默认精简：固定字段不重复打印，但 env/pid 保留用于多环境/多 worker 区分
+        assert payload["env"] == "test"
+        assert "pid" in payload
+        assert "service" not in payload and "logger" not in payload and "message" not in payload
+        # WARNING+ 才带代码定位字段；本例是 INFO，不应出现
+        assert "module" not in payload and "line" not in payload
         assert payload["password"] == "***"
         assert payload["nested"]["token"] == "***"
         assert payload["nested"]["safe"] == "ok"
     finally:
         reset_request_id(token)
+
+
+def test_json_log_full_mode_and_error_location() -> None:
+    """关闭精简时恢复全字段；WARNING+ 即使精简也带定位字段。"""
+    formatter = JsonFormatter(
+        LogConfig(service_name="gylapi", env="test", compact=False), "host-1"
+    )
+    record = logging.LogRecord(
+        name="gylapi.test", level=logging.INFO, pathname=__file__, lineno=7,
+        msg="hello", args=(), exc_info=None,
+    )
+    full = json.loads(formatter.format(record))
+    assert full["service"] == "gylapi"
+    assert full["logger"] == "gylapi.test"
+    assert full["message"] == "hello"
+    assert full["host"] == "host-1"
+
+    compact_formatter = JsonFormatter(
+        LogConfig(service_name="gylapi", env="test", compact=True), "host-1"
+    )
+    err = logging.LogRecord(
+        name="gylapi.test", level=logging.ERROR, pathname=__file__, lineno=9,
+        msg="boom", args=(), exc_info=None,
+    )
+    compact = json.loads(compact_formatter.format(err))
+    assert compact["module"] == "test_observability"
+    assert compact["line"] == 9
 
 
 def test_log_config_explicit_formats(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -86,6 +118,14 @@ def test_log_config_explicit_formats(monkeypatch: pytest.MonkeyPatch) -> None:
     config = LogConfig.from_env()
     assert config.console_format == "json"
     assert config.file_format == "text"
+
+
+def test_log_config_compact_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GYL_LOG_COMPACT 默认 on，off 可恢复全字段。"""
+    monkeypatch.delenv("GYL_LOG_COMPACT", raising=False)
+    assert LogConfig.from_env().compact is True
+    monkeypatch.setenv("GYL_LOG_COMPACT", "off")
+    assert LogConfig.from_env().compact is False
 
 
 def test_log_config_legacy_json_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -382,6 +422,48 @@ def test_dashboard_uses_relative_metrics_path() -> None:
     body = TestClient(app).get("/dashboard").text
     assert 'id="url" value="metrics"' in body
     assert "return 'metrics-metadata';" in body
+
+
+def test_business_failure_metric_counts_code_50000(monkeypatch: pytest.MonkeyPatch) -> None:
+    """旧契约 code=50000（HTTP 200）必须计入业务失败指标，便于告警。"""
+    from gylapi import middleware
+
+    calls: list[tuple[str, str]] = []
+
+    class _FakeCounter:
+        def labels(self, method: str, route: str) -> Any:
+            calls.append((method, route))
+            return type("_Child", (), {"inc": lambda self: None})()
+
+    monkeypatch.setattr(middleware, "BUSINESS_FAILURE_TOTAL", _FakeCounter())
+    monkeypatch.setattr(middleware, "_METRICS_ENABLED", True)
+
+    middleware._record_business_failure(
+        "POST", "/scs/sign", b'{"code":50000,"res":"unknown command"}'
+    )
+    assert calls == [("POST", "/scs/sign")]
+
+
+def test_business_failure_metric_ignores_success_and_non_json(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """成功响应、非 JSON、空 body 都不计入业务失败。"""
+    from gylapi import middleware
+
+    calls: list[tuple[str, str]] = []
+
+    class _FakeCounter:
+        def labels(self, method: str, route: str) -> Any:
+            calls.append((method, route))
+            return type("_Child", (), {"inc": lambda self: None})()
+
+    monkeypatch.setattr(middleware, "BUSINESS_FAILURE_TOTAL", _FakeCounter())
+    monkeypatch.setattr(middleware, "_METRICS_ENABLED", True)
+
+    middleware._record_business_failure("POST", "/scs/sign", b'{"code":20000,"data":{}}')
+    middleware._record_business_failure("GET", "/health/liveness", b"plain text")
+    middleware._record_business_failure("POST", "/scs/sign", b"")
+    assert calls == []
 
 
 def test_metrics_metadata_served_from_same_origin() -> None:

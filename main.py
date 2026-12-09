@@ -34,6 +34,10 @@ from gylmodules import gylschedule_task
 server_app = Flask(__name__)
 server_app.register_blueprint(gylroute, url_prefix='/gyl')
 
+# GYL 迁移灰度：已迁移路由按开关转发到新服务（默认全关，详见 gyl_forward/）
+from gyl_forward import install_forwarding
+install_forwarding(server_app)
+
 CORS(server_app, supports_credentials=True)
 # 需要安装 eventlet， （pip3 install eventlet） 否则 ValueError: Invalid async_mode specified
 # async_mode = "eventlet"

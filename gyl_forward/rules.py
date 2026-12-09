@@ -17,6 +17,7 @@ APP_VERSION = "APP_VERSION"
 DISCHARGE_RISK = "DISCHARGE_RISK"
 SHIFT_CHANGE = "SHIFT_CHANGE"
 HOSPITAL_CLASS = "HOSPITAL_CLASS"
+PRE_HOSPITAL_SYSTEM = "PRE_HOSPITAL_SYSTEM"
 
 
 @dataclass(frozen=True)
@@ -79,6 +80,22 @@ RULES: tuple[ForwardRule, ...] = (
     _rule(SHIFT_CHANGE, "POST", r"/gyl/scs/refresh_shift_data"),
     # ---------------- hospital_class（1 条，type 字段分发 12 种操作）----------------
     _rule(HOSPITAL_CLASS, "POST", r"/gyl/hosp_class/v1"),
+    # ---------------- pre_hospital_system（9 个路径 / 15 条）----------------
+    _rule(PRE_HOSPITAL_SYSTEM, "POST", r"/gyl/phs/register"),
+    _rule(PRE_HOSPITAL_SYSTEM, "POST", r"/gyl/phs/delete_register"),
+    _rule(PRE_HOSPITAL_SYSTEM, "POST", r"/gyl/phs/update_patient_info"),
+    _rule(PRE_HOSPITAL_SYSTEM, "POST", r"/gyl/phs/query_patient_info"),
+    _rule(PRE_HOSPITAL_SYSTEM, "GET", r"/gyl/phs/query_patient_info"),
+    _rule(PRE_HOSPITAL_SYSTEM, "POST", r"/gyl/phs/query_patient_list"),
+    _rule(PRE_HOSPITAL_SYSTEM, "GET", r"/gyl/phs/query_patient_list"),
+    _rule(PRE_HOSPITAL_SYSTEM, "POST", r"/gyl/phs/query_record_list"),
+    _rule(PRE_HOSPITAL_SYSTEM, "GET", r"/gyl/phs/query_record_list"),
+    _rule(PRE_HOSPITAL_SYSTEM, "POST", r"/gyl/phs/query_patient_record_list"),
+    _rule(PRE_HOSPITAL_SYSTEM, "GET", r"/gyl/phs/query_patient_record_list"),
+    _rule(PRE_HOSPITAL_SYSTEM, "POST", r"/gyl/phs/create_patient_record"),
+    _rule(PRE_HOSPITAL_SYSTEM, "GET", r"/gyl/phs/create_patient_record"),
+    _rule(PRE_HOSPITAL_SYSTEM, "POST", r"/gyl/phs/car_no_list"),
+    _rule(PRE_HOSPITAL_SYSTEM, "GET", r"/gyl/phs/car_no_list"),
 )
 
 # shift_change 已全部迁移；保留空元组以兼容测试与文档自检。
@@ -102,5 +119,5 @@ def to_upstream_path(path: str) -> str:
 def count_by_domain() -> dict[str, int]:
     return {
         domain: sum(1 for rule in RULES if rule.domain == domain)
-        for domain in (APP_VERSION, DISCHARGE_RISK, SHIFT_CHANGE, HOSPITAL_CLASS)
+        for domain in (APP_VERSION, DISCHARGE_RISK, SHIFT_CHANGE, HOSPITAL_CLASS, PRE_HOSPITAL_SYSTEM)
     }

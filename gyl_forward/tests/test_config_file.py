@@ -52,6 +52,7 @@ def env_file(monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
         "GYL_FORWARD_DISCHARGE_RISK",
         "GYL_FORWARD_SHIFT_CHANGE",
         "GYL_FORWARD_HOSPITAL_CLASS",
+        "GYL_FORWARD_PRE_HOSPITAL_SYSTEM",
         "GYL_FORWARD_TARGET",
         "GYL_FORWARD_CONNECT_TIMEOUT",
         "GYL_FORWARD_READ_TIMEOUT",
@@ -126,6 +127,7 @@ def test_missing_keys_fall_back_to_defaults(env_file: Path) -> None:
     assert config.domain_enabled("DISCHARGE_RISK") is False
     assert config.domain_enabled("SHIFT_CHANGE") is False
     assert config.domain_enabled("HOSPITAL_CLASS") is False
+    assert config.domain_enabled("PRE_HOSPITAL_SYSTEM") is False
     assert config.target_base_url() == "http://127.0.0.1:8083"
     assert config.connect_timeout() == 2.0
     assert config.read_timeout() == 30.0
@@ -205,3 +207,16 @@ def test_end_to_end_forwarding_from_file(env_file: Path) -> None:
     response = client.post("/gyl/scs/legacy_only")
     assert response.get_json() == {"source": "legacy"}
     assert len(proxy.SESSION.calls) == 1
+
+
+def test_default_config_dir_string_is_normalized(monkeypatch: pytest.MonkeyPatch) -> None:
+    """部署侧把默认目录写成字符串时也返回 Path（线上 TypeError 回归）。
+
+    线上曾把 _DEFAULT_CONFIG_DIR 直接写成 ``"/home/gyl/ns_service/config"``，
+    GYL_CONFIG_DIR 未设置时 _config_dir() 返回 str，导致 ``str / str`` 异常，
+    before_request 里每次请求都会 500。
+    """
+    monkeypatch.delenv("GYL_CONFIG_DIR", raising=False)
+    monkeypatch.setattr(config, "_DEFAULT_CONFIG_DIR", "/home/gyl/ns_service/config")
+    assert config._config_dir() == Path("/home/gyl/ns_service/config")
+    assert config._active_env_path() == Path("/home/gyl/ns_service/config/gyl.env.active")

@@ -15,7 +15,8 @@
 - 域开关与 gylapi 侧的 ``GYL_FEATURE_*`` 相互独立：两侧都要打开才会真正切流，
   新服务未开对应 flag 时会返回 404，转发层按策略回退到老实现。
 
-配置示例见项目根 ``config/gyl.env.example``；两份真实文件 gyl.env.local / gyl.env.prod 已 gitignore。
+两份配置文件 gyl.env.local / gyl.env.prod 已纳入 git 追踪，由运维直接维护，无 example 模板。
+配置目录由 ``GYL_CONFIG_DIR`` 覆盖，默认取代码所在目录的 ``config``。
 """
 
 from __future__ import annotations
@@ -43,9 +44,16 @@ _cached_values: dict[str, str] = {}
 
 
 def _config_dir() -> Path:
-    """配置目录：GYL_CONFIG_DIR 可覆盖，用于双目录部署共用同一份配置。"""
+    """配置目录：GYL_CONFIG_DIR 可覆盖，用于双目录部署共用同一份配置。
+
+    部署侧可能把 ``_DEFAULT_CONFIG_DIR`` 直接写成绝对路径字符串（例如双目录部署时
+    指向 ``/home/gyl/ns_service/config``），这里统一转成 Path，避免后续 ``/`` 运算
+    抛出 ``TypeError: unsupported operand type(s) for /: 'str' and 'str'``。
+    """
     raw = os.getenv(_CONFIG_DIR_ENV)
-    return Path(raw).expanduser() if raw else _DEFAULT_CONFIG_DIR
+    if raw:
+        return Path(raw).expanduser()
+    return Path(_DEFAULT_CONFIG_DIR)
 
 
 def _active_env_path() -> Path:
@@ -172,7 +180,8 @@ def forwarding_enabled() -> bool:
 def domain_enabled(domain: str) -> bool:
     """按域开关 GYL_FORWARD_<DOMAIN>（默认 false）。
 
-    domain 取值见 rules.py：APP_VERSION / DISCHARGE_RISK / SHIFT_CHANGE / HOSPITAL_CLASS。
+    domain 取值见 rules.py：APP_VERSION / DISCHARGE_RISK / SHIFT_CHANGE /
+    HOSPITAL_CLASS / PRE_HOSPITAL_SYSTEM。
     """
     return _enabled(f"GYL_FORWARD_{domain.upper()}", False)
 

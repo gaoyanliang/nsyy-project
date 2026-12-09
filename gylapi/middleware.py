@@ -42,7 +42,39 @@ REQUEST_DURATION = get_histogram(
     unit="秒",
     module="http",
 )
+# 旧契约业务失败：HTTP 恒为 200，失败体现在 body 的 code=50000，
+# 仅靠 http_requests_total 的 status 标签无法发现。这里单独统计，供告警使用。
+BUSINESS_FAILURE_TOTAL = get_counter(
+    "gylapi_business_failure_total",
+    "旧契约业务失败数（HTTP 200 但 body code=50000）",
+    ["method", "route"],
+    display_name="业务失败数",
+    description="按方法和路由统计 code=50000 的旧契约业务失败次数，用于告警",
+    unit="次",
+    module="http",
+)
 _METRICS_ENABLED = is_available()
+
+# 业务失败判定只需解析响应体开头的 {"code":...}，保留前 4KB 足够，
+# 避免大响应体（列表/导出）被整体缓存进内存。
+_CODE_PARSE_LIMIT = 4 * 1024
+_CODE_FAIL = 50000  # 与 api.legacy.CODE_FAIL 一致；此处避免 core 依赖 api 层
+
+
+def _record_business_failure(method: str, route: str, body: bytes) -> None:
+    """解析响应体 code=50000 时给业务失败计数器 +1；任何异常都旁路。
+
+    旧契约所有响应（含失败）都是 HTTP 200，光看 status 标签看不到失败，
+    这条指标专门补上这个盲区，便于 Prometheus 告警。
+    """
+    if not body or not _METRICS_ENABLED:
+        return
+    try:
+        payload = json.loads(body)
+        if isinstance(payload, dict) and payload.get("code") == _CODE_FAIL:
+            BUSINESS_FAILURE_TOTAL.labels(method, route).inc()
+    except Exception:  # noqa: BLE001 - 指标旁路
+        pass
 
 _SAFE_REQUEST_ID = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 logger = get_logger("gylapi.access")
@@ -138,6 +170,8 @@ class RequestContextMiddleware:
         # 转发给下游的 message 原样返回，不改变 FastAPI 对 body 的消费语义。
         body_chunks: list[bytes] = []
         cached_body_bytes = 0
+        # 业务失败判定用的响应体前缀（只留前 4KB），同样不改变响应语义。
+        response_prefix = bytearray()
 
         async def receive_wrapper() -> MutableMapping[str, Any]:
             nonlocal cached_body_bytes
@@ -161,6 +195,12 @@ class RequestContextMiddleware:
                 ]
                 message_headers.append((b"x-request-id", request_id.encode("latin-1")))
                 message["headers"] = message_headers
+            elif (
+                message["type"] == "http.response.body"
+                and len(response_prefix) < _CODE_PARSE_LIMIT
+            ):
+                chunk = message.get("body", b"")
+                response_prefix.extend(chunk[: _CODE_PARSE_LIMIT - len(response_prefix)])
             await send(message)
 
         try:
@@ -205,6 +245,9 @@ class RequestContextMiddleware:
                     ).observe(duration_ms / 1000.0)
                 except Exception:  # noqa: BLE001 - 指标旁路，不影响响应
                     pass
+                _record_business_failure(
+                    scope.get("method", ""), route_label, bytes(response_prefix)
+                )
             access_extra: dict[str, Any] = {
                 "event": "http_access",
                 "method": scope.get("method", ""),

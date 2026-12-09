@@ -6,7 +6,7 @@
 - 在线服务启停 / 配置 / 指标看板：[`deploy/gyl/README.md`](../deploy/gyl/README.md)
 - 定时任务切换：[`deploy/scheduled_task/README.md`](../deploy/scheduled_task/README.md)
 
-> 边界：`main_mz.py`（门诊，6094）完全独立，**整个上线过程不要碰它**。`pre_hospital_system` / `questionnaire` / `group` / `file_system` / `eye_util` 尚未迁移，不在本次范围。
+> 边界：`main_mz.py`（门诊，6094）完全独立，**整个上线过程不要碰它**。`questionnaire` / `group` / `file_system` / `eye_util` 尚未迁移，不在本次范围。
 
 ## 已迁移域
 
@@ -16,6 +16,12 @@
 | `discharge_risk` | 8 | `GYL_FEATURE_DISCHARGE_RISK` / `GYL_FORWARD_DISCHARGE_RISK` | |
 | `shift_change` | 17 | `GYL_FEATURE_SHIFT_CHANGE` / `GYL_FORWARD_SHIFT_CHANGE` | |
 | `hospital_class`（院内讲座） | 1（type 分发 12 操作） | `GYL_FEATURE_HOSPITAL_CLASS` / `GYL_FORWARD_HOSPITAL_CLASS` | 已开启切流；回滚时双开关同时改 false |
+| `pre_hospital_system`（院前急救） | 9 路径 / 15 method 组合 | `GYL_FEATURE_PRE_HOSPITAL_SYSTEM` / `GYL_FORWARD_PRE_HOSPITAL_SYSTEM` | 新增，默认关闭；灰度时双开关同时打开 |
+
+`pre_hospital_system` 灰度要点：
+- 路由 `/gyl/phs/*`（9 路径，其中 6 条同时支持 GET），响应为 compact 契约（成功 `code/data`，失败 `code/res`）；关闭时流量仍走老 Flask。
+- 登记操作人、医护/司机/调度统计名单与车牌白名单已外置到域 `config.py`（不可变常量）；SQL 全参数化，统计基于分页前全量数据。
+- 无进程内可变状态（多 worker 安全）；缺参文案保留老 `validate_params` 形态。
 
 `hospital_class` 灰度要点：
 - 路由 `POST /gyl/hosp_class/v1`，与老系统同路径；关闭时流量仍走老 Flask。
@@ -70,9 +76,11 @@
   | `GYL_FEATURE_DISCHARGE_RISK` | `false` | **DR 仍走老实现** |
   | `GYL_FEATURE_SHIFT_CHANGE` | `true` | 新版接管 |
   | `GYL_FEATURE_HOSPITAL_CLASS` | `true` | 院内讲座由新版接管；回滚改 false |
+  | `GYL_FEATURE_PRE_HOSPITAL_SYSTEM` | `false` | **院前急救仍走老实现**，灰度时改 true |
   | `GYL_FORWARD_ENABLED` | `true` | 老 Flask 转发总开关 |
   | `GYL_FORWARD_DISCHARGE_RISK` | `false` | DR 不转发 |
   | `GYL_FORWARD_HOSPITAL_CLASS` | `true` | 院内讲座转发已开启，回滚时与 feature 开关成对关闭 |
+  | `GYL_FORWARD_PRE_HOSPITAL_SYSTEM` | `false` | 院前急救不转发，与 feature 开关成对开启 |
   - 逐域灰度：一次只把一个域从 `false` 切到 `true`，观察无异常再切下一个
 - [ ] `GYL_SCS_REFRESH_ASYNC=true`（prod 当前值）→ 异步刷新已启用，**必须启用 `refresh_queue` worker 的 cron 行**，否则 HTTP 投递的任务没人消费
 - [ ] `logs/` 目录存在且可写；`logs/prometheus_multiproc/` 由启动脚本自动创建
@@ -88,8 +96,15 @@ cd /home/gyl/ns_service
 
 - [ ] 启动后 `healthcheck.sh` 返回 `gylapi healthy`（liveness + readiness 都 200）
 - [ ] 重复执行 `start_gylapi.sh` 不会重复拉起（PID 幂等）
-- [ ] 查看启动日志无异常：`tail -n 100 logs/gylapi-stdout.log`
+- [ ] 查看启动日志无异常：`tail -n 100 logs/gunicorn.log`（gunicorn/uvicorn 自身日志）
+- [ ] 查看业务日志：`tail -n 100 logs/gylapi.log`（JSON，已精简冗余字段）
 - [ ] 确认未影响 `main_mz.py:6094` 和老 Flask `8080/6092`
+
+日志说明（2026-12-09 优化）：
+- stdout 与文件统一 JSON（`GYL_LOG_CONSOLE_FORMAT=json` / `GYL_LOG_FILE_FORMAT=json`）；本地 `local` 保持 `text` 便于人眼排查。
+- gunicorn/uvicorn 启动日志单独写 `logs/gunicorn.log`，不再与业务日志混在一起；uvicorn.access 已关闭，访问日志只由 middleware 输出一条。
+- `GYL_LOG_COMPACT=on`（默认）：JSON 日志省去每行为固定值的 `logger`/`service`/`host`、与 `event` 重复的 `message`；`WARNING+` 仍保留 `module`/`func`/`line` 便于定位。设 `off` 可恢复全字段。
+- 业务失败指标 `gylapi_business_failure_total{method,route}` 专门统计 HTTP 200 但 `code=50000` 的旧契约失败，用于告警（仅看 HTTP status 无法发现）。
 
 ## 步骤 4：验证
 
