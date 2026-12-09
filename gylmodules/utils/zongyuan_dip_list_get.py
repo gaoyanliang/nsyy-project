@@ -488,48 +488,19 @@ class PunuoClient:
                 logger.debug(f'写入 {len(rows)} 条数据')
 
 
-def query_change_patients():
+def query_patients():
     sql = """
-    select zb.bingrenzyid, zb.zhuyuanhao,zb.zhuyuancs ,null 病历名称,null 病历内容,'出院患者' as fl 
+    select zb.bingrenzyid, zb.zhuyuanhao,zb.zhuyuancs , zb.chuyuanrq,   null 病历名称,null 病历内容,'出院患者' as fl 
     from df_jj_zhuyuan.zy_bingrenxx zb 
     where zb.xingming not like '%测试%' 
     and zb.dangqianksmc not like '%测试%'
     and zb.dangqianbqmc not like '%测试%'
     and zb.quxiaorybz=0 and zb.yingerbz=0
-    and zb.chuyuanrq>=now() -interval '1 day'
+      -- 7天前那一整天：>= 7天前的00:00，< 6天前的00:00
+		and zb.chuyuanrq >= current_date - interval '7 day'
+		and zb.chuyuanrq <  current_date - interval '6 day'
     -- and zb.zhuyuanysxm = '王永'
     and zb.feiyongxzmc <> '自费'
-            union all 
-    select zb.bingrenzyid, zb.zhuyuanhao,zb.zhuyuancs ,null 病历名称,null 病历内容,'清单变化患者' as fl 
-    from df_jj_zhuyuan.zy_bingrenxx zb
-    where
-        (zb.chuyuanrq>=now()-interval '1 day') --在院或当前时间48小时内出院
-        and zb.xingming not like '%测试%'
-        and zb.dangqianksmc not like '%测试%'
-        and zb.dangqianbqmc not like '%测试%'
-        and zb.quxiaorybz = '0' and zb.yingerbz=0
-         and zb.feiyongxzmc <> '自费'
-         -- and zb.zhuyuanysxm = '王永'
-        and exists  (
-        select 1 from df_yiliaogl.gy_maidianrz gm where
-            gm.mokuai = '病案首页'
-            and gm.chuangjiansj>=now() - interval '1 day'
-            and gm.xingwei = '保存'
-            and gm.shujulyid = zb.bingrenzyid 
-             )
-            union all 	
-    select zb.bingrenzyid, zb.zhuyuanhao ,zb.zhuyuancs,
-    case wb.mobanlx when 'ChuYuanJL' then '出院记录' when 'RuYuanJL' then '入院记录' when 'SHOUSHUJL' then '手术记录' else null end as 病历名称,
-    array_to_string(xpath('//*/text()', wb2.wenjiannr::xml), ' ') 病历内容,'病历修改患者' as fl 
-    from df_bingli.ws_binglijl wb 
-    join df_jj_zhuyuan.zy_bingrenxx zb on wb.bingrenzyid =zb.bingrenzyid   and zb.xingming not like '%测试%'
-        and zb.dangqianksmc not like '%测试%'
-        and zb.dangqianbqmc not like '%测试%'
-        -- and zb.zhuyuanysxm = '王永'
-        and zb.quxiaorybz = '0' and zb.yingerbz=0 and zb.chuyuanrq>=now() -interval '1 day'  and zb.feiyongxzmc <> '自费'
-    join df_yiliaogl.gy_maidianrz gm on wb.binglijlid =gm.shujulyid and mokuai='病历文书' and gm.chuangjiansj>=now() - interval '1 day' and gm.xingwei = '保存'
-    join df_bingli.ws_binglijlnr wb2 on wb.binglijlid =wb2.binglijlid 
-    where wb.zuofeibz=0  and wb.mobanlx in ('ChuYuanJL','RuYuanJL','SHOUSHUJL')
     """
     data_list = global_tools.call_new_his_pg(sql)
     return data_list
@@ -870,6 +841,7 @@ def handle_change_patients(change_patients, client):
 
 
 # ---------- 使用示例 ----------
+# 2026 12-09 早上 9:00 温巧老师让修改逻辑，当天跑七天前的数据（7天时间医生会将病历修改完成）
 if __name__ == "__main__":
     # print(get_dip("6855491"))
 
@@ -882,7 +854,7 @@ if __name__ == "__main__":
     try:
         # 1. 每天更新前1天的出院患者（防止漏数据 更新三天的）
         end_date = datetime.now().date()
-        start_date = end_date - timedelta(days=50)
+        start_date = end_date - timedelta(days=60)
         all_get_patients = client.get_patient_list(ratio_time=f"{start_date},{end_date}")
         logger.info(f"一共查询到 {len(all_get_patients)} 条记录，准备写入数据库")
 
@@ -910,49 +882,26 @@ if __name__ == "__main__":
                 db.execute(sql, need_commit=True)
             logger.info(f"更新了 {count} 条医保结算流水号")
 
-        # 1.2 过滤掉2天前结算的数据
-        filtered = [
-            item for item in all_get_patients
-            if item.get('jssj') and
-               datetime.strptime(item.pop('jssj'), '%Y-%m-%d %H:%M:%S') >= (datetime.now() - timedelta(days=2))
-        ]
-        logging.info(f"一共过滤到 {len(filtered)} 条记录，准备写入数据库")
-
-        # for item in filtered:
-        #     print(item)
-        client.write_to_db(filtered)
-        logger.info(f"{start_date} - {end_date} 数据导入完成, 耗时 {time.time() - start_time} s")
-
         # 2. 查询 前一天更新的患者（出院患者/清单变化患者/病历修改患者）
-        change_patients = query_change_patients()
+        change_patients = query_patients()
         if not change_patients:
-            logger.info("没有找到前一天需要更新的患者（出院患者/清单变化患者/病历修改患者）")
+            logger.info("没有找到7天前出院患者")
             exit(0)
-        logger.info(f"一共查询到 {len(change_patients)} 条前一天需要更新的患者（出院患者/清单变化患者/病历修改患者）")
-        # 过滤掉今天从365中更新的患者
-        filtered = [f"{item.get('住院号')}_{item.get('住院次数')}" for item in filtered]
-        need_update_change_patients = [item for item in change_patients if f"{item.get('zhuyuanhao')}_{item.get('zhuyuancs')}" not in filtered]
-        logger.info(f"一共过滤出 {len(need_update_change_patients)} 条前一天需要更新的患者（出院患者/清单变化患者/病历修改患者）")
+        logger.info(f"一共查询到 {len(change_patients)} 条前一天需要更新的患者（7天前出院患者）")
 
+        # 1.2 过滤掉2天前结算的数据
+        filtered = [f"{item.get('zhuyuanhao')}_{item.get('zhuyuancs')}" for item in change_patients]
+        insert_patients = [item for item in all_get_patients if
+                           f"{item.get('住院号')}_{item.get('住院次数')}" in filtered]
+        client.write_to_db(insert_patients)
+        logger.info(f"{start_date} - {end_date} {len(insert_patients)} 数据导入完成, 耗时 {time.time() - start_time} s")
+
+        # 过滤掉今天从365中更新的患者
+        filtered = [f"{item.get('住院号')}_{item.get('住院次数')}" for item in all_get_patients]
+        need_update_change_patients = [item for item in change_patients if f"{item.get('zhuyuanhao')}_{item.get('zhuyuancs')}" not in filtered]
+        logger.info(f"一共过滤出 {len(need_update_change_patients)} 条前一天需要更新的患者（出院患者）")
         # 3. 处理已出院但是还没有结算的患者（已出院但是365清单指控中找不到的患者）, 更新的患者也需要更新数据所以可以用同一个处理逻辑，但是更新的患者还需要第四步
         handle_change_patients(need_update_change_patients, client)
-
-        # 4. 剩下变化的患者（出院患者/清单变化患者/病历修改患者） 都已经在表中，需要将AI结果清空 重新跑
-        if not change_patients:
-            ids = ','.join([f"('{item.get('住院号')}', {item.get('住院次数')})" for item in change_patients])
-            # 如果已经跑过AI 数据了，则清空重新跑
-            with DbUtil(global_config.DB_HOST, global_config.DB_USERNAME, global_config.DB_PASSWORD,
-                        global_config.DB_DATABASE_GYL) as db:
-            # with DbUtil('192.168.3.12', 'gyl', '123456', 'nsyy_gyl') as db:
-                sql = f"""UPDATE nsyy_gyl.dip_patient SET
-                    最终DIP代码 = NULL, 最终DIP名称 = NULL, 最终DIP分值 = NULL,  最终DIP盈亏 = NULL, 最终DIP倍率 = NULl, 最终DIP来源 = NULL,
-                    AI方案1DIP代码 = NULL, AI方案1DIP名称 = NULL, AI方案1DIP分值 = NULL, AI方案1DIP盈亏 = NULL, AI方案1DIP倍率 = NULL, AI方案1DIP入组类型 = NULL,
-                    AI方案2DIP代码 = NULL, AI方案2DIP名称 = NULL, AI方案2DIP分值 = NULL, AI方案2DIP盈亏 = NULL, AI方案2DIP倍率 = NULL, AI方案2DIP入组类型 = NULL,
-                    AI方案3DIP代码 = NULL, AI方案3DIP名称 = NULL, AI方案3DIP分值 = NULL, AI方案3DIP盈亏 = NULL, AI方案3DIP倍率 = NULL, AI方案3DIP入组类型 = NULL,
-                    AI方案分析 = NULL, AI方案1DIP入组原因 = NULL, AI方案2DIP入组原因 = NULL, AI方案3DIP入组原因 = NULL,  is_completed = 0
-                    WHERE (住院号, 住院次数) IN ({ids})
-                """
-                db.execute(sql, need_commit=True)
 
     except Exception as e:
         logger.info(f"异常 {e.__str__()}, {traceback.print_exc()}")
