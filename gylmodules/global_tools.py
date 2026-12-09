@@ -3,6 +3,8 @@ import oracledb
 # # 启用 Thick 模式，连接 Oracle 11g
 if not global_config.run_in_local:
     oracledb.init_oracle_client(lib_dir="/usr/lib/oracle/21/client64/lib")
+else:
+    oracledb.init_oracle_client(lib_dir="/Users/gaoyanliang/instantclient_23_26")
 
 import pandas as pd
 import json

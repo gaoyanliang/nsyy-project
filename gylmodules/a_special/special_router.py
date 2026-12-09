@@ -1140,6 +1140,28 @@ def doctor_feedback():
     return jsonify({"data": "success", 'code': 20000})
 
 
+@special_system.route("/his_bingli_detail", methods=["POST", "GET"])
+def query_his_bingli_detail():
+    req_json = request.get_json()
+    if not req_json:
+        return jsonify({"error": "请求体必须是 JSON 格式", 'code': 50000})
+
+    # 1. 查询
+    data = special_server.query_his_bingli_detail(req_json.get('bingli_id'))
+    return jsonify(data)
+
+
+@special_system.route("/his_binglis", methods=["POST", "GET"])
+def query_his_binglis():
+    req_json = request.get_json()
+    if not req_json:
+        return jsonify({"error": "请求体必须是 JSON 格式", 'code': 50000})
+
+    # 1. 查询
+    data = special_server.query_his_binglis(req_json.get('zhuyuanh'), req_json.get('zhuyuancs'))
+    return jsonify(data)
+
+
 
 # =========================================================================================
 # ======================================== 考试知识库 ======================================

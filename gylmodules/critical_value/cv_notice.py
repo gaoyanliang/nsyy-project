@@ -134,7 +134,7 @@ def alert_notice(dept_id, ward_id, msg: str) -> None:
         futures, timeout=_ALERT_TOTAL_WAIT
     )
     if not_done:
-        logger.warning("alert: %d/%d 个站点通知超时", len(not_done), len(futures))
+        logger.debug("alert: %d/%d 个站点通知超时", len(not_done), len(futures))
         for f in not_done:
             f.cancel()   # 已开始的不会真的取消，但语义清晰
 

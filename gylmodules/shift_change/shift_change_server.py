@@ -182,8 +182,6 @@ def query_shift_change_date_by_key(json_data):
     condition_sql += f"and doctor_name like '%{doctor_name}%'" if doctor_name else ''
 
     if int(shift_type) == 1:
-        dept_id = shift_change_config.doc_teshu_dept_map.get(str(dept_id)) \
-            if str(dept_id) in shift_change_config.doc_teshu_dept_map else dept_id
         # 医生交接班
         shift_classes = f"{shift_type}-{shift_classes}"
         classes_list = ['1-1']
@@ -274,7 +272,6 @@ def merge_ret_patient_list(patient_list, is_archived):
 
 """更新/新增交接班患者数据"""
 def update_shift_change_data(json_data):
-    shift_type = json_data.get('shift_type')
     shift_classes = json_data.get('shift_classes')
     dept_id = int(json_data.get('patient_dept_id')) if json_data.get('patient_dept_id') else int(
         json_data.get('patient_ward_id'))
@@ -557,7 +554,7 @@ def doctor_sign(json_data):
             if str(dept_id) in shift_change_config.doc_teshu_dept_map else dept_id
         shift_classes_str = f"{shift_type}-{shift_classes}"
         query_sql = f"select patient_name, patient_type, patient_info from nsyy_gyl.scs_patients where is_deleted = 0 and shift_date = '{shift_date}' " \
-                    f"and shift_classes = '{shift_classes_str}' and patient_dept_id = {doc_dept_id} and is_deleted = 0"
+                    f"and shift_classes = '{shift_classes_str}' and patient_dept_id = {doc_dept_id}"
 
         with DbUtil(global_config.DB_HOST, global_config.DB_USERNAME,
                     global_config.DB_PASSWORD, global_config.DB_DATABASE_GYL) as db:

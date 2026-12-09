@@ -5,13 +5,18 @@ from datetime import datetime
 from decimal import Decimal
 
 import redis
-import requests
 
 from gylmodules import global_config, global_tools
 
 import logging
+import uuid
+import requests
+import urllib3
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+# 禁用安全警告（因为使用了 verify=False）
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
+
 
 from gylmodules.utils.db_utils_new import DbUtil
 from gylmodules.a_special import dip_static_data
@@ -718,6 +723,141 @@ def mark_completed(jdata):
 
 
 
+def merge_medical_items(
+    text: str,
+    prefix=None,
+    prefixes=("用药", "诊疗"),
+    skip_names=("氯化钠注射液",),
+    include_type=True,
+):
+    """
+    合并医嘱/诊疗项目。
+
+    :param text: 原始字符串，支持用“、”或换行分隔多项
+    :param prefix: 兼容旧用法。传 "用药" 只合并用药；传 "诊疗" 只合并诊疗；
+                   不传时默认自动识别 prefixes 中的类型
+    :param prefixes: 需要识别的类型前缀，默认同时识别“用药”和“诊疗”
+    :param skip_names: 名称中包含这些关键字的项目跳过，默认跳过氯化钠注射液
+    :param include_type: 输出中是否包含“类型”字段
+    :return: list[dict]
+    """
+    if not text:
+        return ""  # 或者 return None，或者 return []
+    import re
+    from collections import defaultdict
+    from decimal import Decimal, ROUND_HALF_UP
+    if prefix is not None:
+        prefixes = (prefix,) if isinstance(prefix, str) else tuple(prefix)
+    else:
+        prefixes = tuple(prefixes)
+
+    if not prefixes:
+        return ''
+
+    # 匹配：用药：xxx  或  诊疗：xxx
+    type_pat = re.compile(
+        r'^\s*(?P<type>' + '|'.join(map(re.escape, prefixes)) + r')[：:]\s*(?P<body>.+?)\s*$'
+    )
+
+    # 匹配：名称:数量单位 金额:金额
+    # 例：阿托伐他汀钙片:15.00片 金额:2.27
+    detail_pat = re.compile(
+        r'^(?P<name>.+?)\s*[:：]\s*'
+        r'(?P<num>\d+(?:\.\d+)?)\s*'
+        r'(?P<unit>[^\d\s]+?)\s*'
+        r'金额\s*[:：]\s*'
+        r'(?P<amount>\d+(?:\.\d+)?)\s*$'
+    )
+
+    result = defaultdict(lambda: {"num": Decimal("0"), "amount": Decimal("0")})
+
+    # 用“、”或换行拆项，便于 data1 + data2 一起处理
+    for raw in re.split(r'[、\n]+', text):
+        raw = raw.strip()
+        if not raw:
+            continue
+
+        m = type_pat.match(raw)
+        if not m:
+            continue
+
+        typ = m.group("type")
+        body = m.group("body")
+
+        d = detail_pat.match(body)
+        if not d:
+            continue
+
+        name = d.group("name")
+        name = name.strip().replace("*", "")
+        name = re.sub(r'\s+', '', name)
+        if not name:
+            continue
+
+        # 跳过溶媒等项目
+        if any(s in name for s in skip_names):
+            continue
+
+        num = Decimal(d.group("num"))
+        amount = Decimal(d.group("amount"))
+        unit = d.group("unit").strip()
+
+        key = (typ, name, unit)
+        result[key]["num"] += num
+        result[key]["amount"] += amount
+
+    q = Decimal("0.01")
+    output = []
+
+    # 按 类型、名称、单位 排序输出
+    for (typ, name, unit), val in sorted(
+        result.items(),
+        key=lambda kv: (kv[0][0], kv[0][1], kv[0][2])
+    ):
+        item = {
+            "名称": name,
+            "总用量": float(val["num"].quantize(q, rounding=ROUND_HALF_UP)),
+            "单位": unit,
+            "总金额": float(val["amount"].quantize(q, rounding=ROUND_HALF_UP)),
+        }
+        if include_type:
+            item = {"类型": typ, **item}
+        output.append(item)
+
+    output = [f"{item.get('名称')} {item.get('总用量')}{item.get('单位')} {item.get('总金额')}¥" for item in output]
+    output = ';'.join(output)
+
+    return output
+
+def format_medical_text(text: str) -> str:
+    if not text:
+        return text
+    # 1. 定义需要换行的关键词（可根据实际文本增减）
+    keywords = [
+        "过敏史", "入院时间",
+        "记录时间", "主诉", "主 诉", "现病史", "既往史",
+        "个人史", "月经史", "婚育史", "家族史", "体格检查", "专科检查", "体格检查",
+
+        "入院情况", "入院诊断", "诊疗经过", "入院后检查", "出院诊断", "出院情况", "出院医嘱"
+    ]
+
+    # 2. 拼接正则表达式：匹配关键词 + 可选空格 + 全角/半角冒号
+    # 例子：(主诉|现病史|...)\s*[:：]
+    pattern = r'(' + '|'.join(keywords) + r')\s*[:：]?'
+
+    import re
+    # 3. 替换：在前面加上 \n\n（两个回车作为段落分隔）
+    # \1 表示保留匹配到的关键词本身
+    formatted_text = re.sub(pattern, r'\n\n\1：', text)
+
+    # 4. 清理多余的空行（如果原文已有换行，防止出现连续3个以上的换行）
+    formatted_text = re.sub(r'\n{3,}', '\n\n', formatted_text)
+
+    # 5. 去掉首尾多余的换行
+    return formatted_text.strip()
+
+
+
 def doc_patient_list(jdata):
     needl = ['医保结算流水号', '年龄', '性别', '住院号', '住院次数', '总费用', '出院科室', '住院医师', '入院时间',
              '出院时间']
@@ -725,7 +865,7 @@ def doc_patient_list(jdata):
     for s in ['现', '最终', 'AI方案1', 'AI方案2', 'AI方案3']: needl += [f"{s}DIP代码", f"{s}DIP名称", f"{s}DIP分值",
                                                                         f"{s}DIP盈亏", f"{s}DIP倍率"]
     for s in ['AI方案1', 'AI方案2', 'AI方案3']: needl += [f"{s}DIP入组类型", f"{s}DIP入组原因"]
-    needl += ['诊断', '病案诊断', '患者费别', '手术', '医嘱', '出院记录', '手术记录', '冲突类型', '医生反馈', 'v3入组', 'v3入组信息']  # , '入院记录'
+    needl += ['诊断', '病案诊断', '患者费别', '手术', '入院记录', '治疗医嘱', '用药医嘱', '检查', '检验', '出院记录', '手术记录', '冲突类型', '医生反馈', 'v3入组', 'v3入组信息']  # , '入院记录'
 
     count_sql = f"select count(*) from nsyy_gyl.dip_patient where 来源='{jdata.get('comp_name', '南阳南石医院')}' "
     sql = f"select {ld_to_searchcol(needl)} from nsyy_gyl.dip_patient where 来源='{jdata.get('comp_name', '南阳南石医院')}' "
@@ -781,6 +921,12 @@ def doc_patient_list(jdata):
             i['v3入组信息'] = json.loads(i['v3入组信息'])
             i['v3入组信息'].update(dip_static_data.henan_v3_rule_map.get(i['v3入组'], {}))
 
+        # 合并用药和治疗
+        i['用药医嘱'] = merge_medical_items(i['用药医嘱'])
+        i['治疗医嘱'] = merge_medical_items(i['治疗医嘱'])
+        i['入院记录'] = format_medical_text(i['入院记录'])
+        i['出院记录'] = format_medical_text(i['出院记录'])
+
     return {'code': 20000, 'patient_l': patient_list, 'total': total}
 
 
@@ -793,6 +939,160 @@ def doc_feedback(jdata):
     with DbUtil(global_config.DB_HOST, global_config.DB_USERNAME,
                 global_config.DB_PASSWORD, global_config.DB_DATABASE_GYL) as db:
         db.execute(update_sql, need_commit=True)
+
+
+def query_his_binglis(zhuyuanh, zhuyuancs):
+    # 根据住院号 住院次数查询his 病历列表
+    sql = f"""
+            select zb.bingrenzyid    病人住院ID, zb.zhuyuanhao      住院号, zb.zhuyuancs      住院次数,
+                   wb.binglimc       病历名称,
+                   case when wb.fuleimblx = 'ChuYuanJLFL' then '出院记录'
+                       when wb.fuleimblx = 'RuYuanJLFL'  then '入院记录'
+                                                         else null
+                   end               病历类型,
+                   wb.wenjianid_html 病历文件ID from df_jj_zhuyuan.zy_bingrenxx zb
+                 join df_bingli.ws_binglijl wb on zb.bingrenzyid = wb.bingrenzyid
+            where wb.zuofeibz = '0'
+              and wb.wenshuzt = '2'
+              and wb.fuleimblx in ('ChuYuanJLFL', 'RuYuanJLFL')
+            and zb.zhuyuanhao = '{zhuyuanh}' and zb.zhuyuancs = {zhuyuancs} """
+    return global_tools.call_new_his_pg(sql)
+
+def query_his_bingli_detail(bingli_id):
+    url = f"http://192.168.8.37:8015/api/oss/file/downloadFileContent?objectId={bingli_id}"
+    token = query_his_token()
+    if not token:
+        raise Exception("HIS 病历调用失败, 登录异常, 请稍后重试")
+    headers = {
+        "Authorization": f"{token}",  # ⭐ 关键在这里：Bearer + 空格 + token
+        "Content-Type": "application/json;charset=UTF-8",
+    }
+    retry_strategy = Retry(
+        total=3,
+        backoff_factor=1,  # 重试等待时间（1s, 2s, 4s...）
+        status_forcelist=[500, 502, 503, 504],  # 哪些状态码触发重试
+        allowed_methods=["POST"]  # 允许重试的 HTTP 方法
+    )
+    adapter = HTTPAdapter(max_retries=retry_strategy)
+
+    # 4. 发起请求 (使用 with 语句自动关闭 session)
+    with requests.Session() as session:
+        # 将重试策略挂载到 http 和 https
+        session.mount("http://", adapter)
+        session.mount("https://", adapter)
+
+        response = session.post(url, headers=headers, json={}, verify=False,
+                                timeout=10  # 必须加 timeout，否则重试机制可能永久卡死
+                                )
+
+        resp_json = response.json()
+        if resp_json.get("returnCode") == 1:
+            returnData = resp_json.get("returnData", '')
+            return {'code': 20000, 'data': returnData}
+
+        raise Exception("HIS 病历调用失败,请稍后重试")
+
+
+
+def dan_dian_login(max_retries: int = 3, timeout: int = 10):
+    """
+    单点登录请求方法，带重试机制
+
+    :param username: 用户名
+    :param password: 密码
+    :param host: 目标服务器 IP
+    :param port: 目标服务器端口
+    :param mac_address: MAC 地址
+    :param max_retries: 最大重试次数（默认3次）
+    :param timeout: 请求超时时间（秒）
+    :return: 包含状态码、响应文本等信息的字典
+    """
+
+    url = "http://192.168.8.37:8015/api/winbff-jichufw/Login/danDianDl"
+
+    headers = {
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "zh-CN,zh;q=0.9",
+        "Cache-Control": "no-cache",
+        "Connection": "keep-alive",
+        "Content-Type": "application/json;charset=UTF-8",
+
+        # 自定义请求头（保持原样）
+        "CaiDanId": "",
+        "DangQianYhId": "",
+        "KeHuDuanBb": "2.0.0",
+        "MAC": "00-01-6C-06-A6-29, 00-01-6C-06-A6-29",
+        "Origin": "http://192.168.8.37:8015",
+        "Pragma": "no-cache",
+        "Referer": "http://192.168.8.37:8015/login?redirect=%2F",
+        "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                      "AppleWebKit/537.36 (KHTML, like Gecko) "
+                      "Chrome/158.0.0.0 Safari/537.36",
+        "YuanQuId": "",
+        "computerName": "web",
+        "ip": "127.0.0.1",
+        "tenantId": "0",
+        "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                     "AppleWebKit/537.36 (KHTML, like Gecko) "
+                     "Chrome/158.0.0.0 Safari/537.36",
+        "yingYongId": "070101"
+    }
+
+    # ✅ 随机生成 requestID（32 位）
+    request_id = uuid.uuid4().hex
+    # 2. 构造请求参数与 Headers
+    params = {
+        "networkList": '{"mac":"00-01-6C-06-A6-29","ip":"127.0.0.1","computerName":"web"}',
+        "yongHuId": "DBA",
+        "password": "nsyy@xxk",
+        "requestID": request_id
+    }
+
+
+    # 3. 配置重试策略
+    # 针对连接错误、超时、以及 5xx 状态码进行重试
+    retry_strategy = Retry(
+        total=max_retries,
+        backoff_factor=1,  # 重试等待时间（1s, 2s, 4s...）
+        status_forcelist=[500, 502, 503, 504],  # 哪些状态码触发重试
+        allowed_methods=["POST"]  # 允许重试的 HTTP 方法
+    )
+    adapter = HTTPAdapter(max_retries=retry_strategy)
+
+    # 4. 发起请求 (使用 with 语句自动关闭 session)
+    with requests.Session() as session:
+        # 将重试策略挂载到 http 和 https
+        session.mount("http://", adapter)
+        session.mount("https://", adapter)
+
+        response = session.post(url, params=params, headers=headers,
+                                json={}, verify=False, timeout=timeout  # 必须加 timeout，否则重试机制可能永久卡死
+                                )
+
+        resp_json = response.json()
+        if resp_json.get("returnCode") == 1:
+            token_info = resp_json.get("returnData", {}).get("accessToken", {})
+            access_token = token_info.get("accessToken")
+            return access_token
+
+        return None
+
+
+def query_his_token():
+    redis_client = redis.Redis(connection_pool=pool)
+    if redis_client.exists('dip_his_token'):
+        return redis_client.get('dip_his_token')
+
+    access_token = dan_dian_login()
+    if not access_token:
+        logger.error("单点登录获取 his token 失败")
+        raise Exception("获取 his token 失败, 请重试")
+
+    # 尝试设置键，只有当键不存在时才设置成功.  ex=600 表示过期时间 120 秒（2 分钟），nx=True 表示不存在时才设置
+    redis_client.set("dip_his_token", access_token, ex=60*60*3, nx=True)
+
+    return access_token
+
 
 
 if __name__ == "__main__":

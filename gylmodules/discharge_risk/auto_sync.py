@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 import sys
-sys.path.insert(0, '/home/gyl/312')  # 就这一行！
+# sys.path.insert(0, '/home/gyl/312')  # 就这一行！
 
 
 import logging
@@ -186,8 +186,8 @@ where zb.chuyuanrq >= now( )::date - interval '2 days' order by zb.chuyuanrq des
         logger.info("No data found for auto_sync discharge risk")
         return
 
-    for item in data:
-        item["出院日期"] = '2026-11-30 00:00:00'
+    # for item in data:
+    #     item["出院日期"] = '2026-11-30 00:00:00'
 
     # 直接使用 SessionLocal 创建会话
     db = SessionLocal()

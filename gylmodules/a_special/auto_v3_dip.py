@@ -308,14 +308,14 @@ def handle_ai_dip(patient, data):
         ai_zhenduan.append(f"主要诊断：{data.get("西医主要诊断名称")}({data.get("西医主要诊断编码")})")
     for i in range(1, 20):
         if data.get(f"其他诊断名称{i}") and data.get(f"其他诊断编码{i}"):
-            ai_zhenduan.append(f"其他诊断：{data.get(f'其他诊断名称{i}')}(编码：{data.get(f'其他诊断编码{i}')})")
+            ai_zhenduan.append(f"其他诊断：{data.get(f'其他诊断名称{i}')}({data.get(f'其他诊断编码{i}')})")
 
     ai_shoushu = []
     if data.get("主要手术操作名称") and data.get("主要手术操作编码"):
         ai_shoushu.append(f"主要手术：{data.get('主要手术操作名称')}({data.get('主要手术操作编码')})")
     for i in range(1, 20):
         if data.get(f"其他手术操作名称{i}") and data.get(f"其他手术操作编码{i}"):
-            ai_shoushu.append(f"其他手术：{data.get(f'其他手术操作名称{i}')}(编码：{data.get(f'其他手术操作编码{i}')})")
+            ai_shoushu.append(f"其他手术：{data.get(f'其他手术操作名称{i}')}({data.get(f'其他手术操作编码{i}')})")
 
     # 将诊断和手术替换为 ai调整过的
     patient['诊断'] = '、'.join(ai_zhenduan)
