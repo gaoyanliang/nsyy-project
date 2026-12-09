@@ -474,6 +474,21 @@ def test_public_error_redacts_patient_names_and_ids() -> None:
     assert msg == "请选择科室"
 
 
+def test_public_error_exposes_sign_reason_but_hides_identity() -> None:
+    """签名服务返回的业务原因（如"用户暂未登录"）透出给前端，云签 id/姓名继续隐藏。"""
+    from gylapi.api.shift_change.router import _public_error
+
+    inner = RuntimeError("签名服务返回错误: code=20002, {'code': 20002, 'data': '用户暂未登录'}")
+    msg = _public_error(Exception("签名服务器异常 u0863 杨静1", inner))
+    assert "用户暂未登录" in msg
+    assert "u0863" not in msg
+    assert "杨静1" not in msg
+
+    # 内层不是业务响应（连接/配置类错误）时保持通用文案
+    msg = _public_error(Exception("签名服务器异常 U12345 王医生"))
+    assert msg == "签名服务器异常，请联系管理员"
+
+
 def test_scs_route_methods_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
     """SHIFT_CHANGE 开启时锁定 18 条 scs 路由的方法，防止意外增删/改方法。"""
     app = _app_with_scs(monkeypatch)

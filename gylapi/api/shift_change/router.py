@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import ast
 from typing import Any, Callable
 
 from fastapi import APIRouter, Request
@@ -36,13 +37,45 @@ router = APIRouter(prefix="/scs")
 # 完整异常始终先写服务端 error 日志，便于排查。通用长数字打码走公共层。
 
 
+def _sign_service_reason(exc: Exception) -> str:
+    """从 doctor_sign 包装异常里提取签名服务返回的业务原因。
+
+    server.py 以 ``Exception(f'签名服务器异常 {user_id} {user_name}', e)`` 包装，
+    内层异常 e 保留在 ``exc.args[1]``，形如：
+    ``签名服务返回错误: code=20002, {'code': 20002, 'data': '用户暂未登录'}``。
+    这里只取 ``data``/``msg`` 这类业务文案透出给前端（便于用户知悉"未登录"
+    等可自助处理的原因），绝不回显外层的云签 user_id / 姓名。
+    """
+    inner = exc.args[1] if len(exc.args) > 1 else None
+    if not isinstance(inner, Exception):
+        return ""
+    text = str(inner)
+    # SignError 文案尾部是签名服务响应的 dict repr；找不到就说明是连接/配置
+    # 类错误（没有业务原因可透出），保持通用文案。
+    marker = ", {"
+    pos = text.find(marker)
+    if pos < 0:
+        return ""
+    try:
+        payload = ast.literal_eval(text[pos + 2 :])
+    except (ValueError, SyntaxError):
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+    reason = payload.get("data") or payload.get("msg") or ""
+    if not isinstance(reason, str):
+        return ""
+    return reason.strip()
+
+
 def _public_error(exc: Exception) -> str:
     """生成可安全回给前端的错误文案（保留旧契约的业务文案，定向脱敏隐私）。
 
     完整异常始终写服务端 error 日志（含 exc 类型与 detail），便于排查；
     面向前端仅替换两类已知隐私片段：
     - ``患者 X, Y 信息未完善...``：X/Y 是患者姓名，整段替换为不含姓名的提示。
-    - ``签名服务器异常 {user_id} {user_name}``：去掉云签 id 与姓名。
+    - ``签名服务器异常 {user_id} {user_name}``：去掉云签 id 与姓名，但透出
+      签名服务返回的业务原因（如"用户暂未登录"）。
     - 任意 >=8 位连续数字（住院号/工号/身份证片段）统一打码。
     """
     detail = str(exc)
@@ -54,6 +87,9 @@ def _public_error(exc: Exception) -> str:
     if "信息未完善" in detail:
         return "患者信息未完善，请完善患者信息后再进行签名"
     if "签名服务器异常" in detail:
+        reason = _sign_service_reason(exc)
+        if reason:
+            return f"签名服务器异常：{reason}"
         return "签名服务器异常，请联系管理员"
 
     # 长数字串打码；其余业务文案（归档/时间窗/参数校验）原样保留。
