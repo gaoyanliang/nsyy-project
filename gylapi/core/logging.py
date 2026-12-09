@@ -14,12 +14,13 @@
     GYL_LOG_BACKUPS        保留轮转文件数，默认 10
     GYL_LOG_CONSOLE_FORMAT 控制台格式 text/json，默认 text（人眼可读）
     GYL_LOG_FILE_FORMAT    文件格式 json/text，默认 json（机器可索引）
-    GYL_LOG_COMPACT        JSON 精简：on(默认) 省去 logger/service/env/host 等固定字段；
+    GYL_LOG_COMPACT        JSON 精简：on(默认) 省去 logger/service/host/message 等固定字段；
                            WARNING+ 仍保留 module/func/line 便于排障。off 恢复全字段
-    GYL_LOG_ACCESS_UA      访问日志 User-Agent：short(默认)/full/off（middleware 读取）
     GYL_LOG_ACCESS_BODY    访问日志是否打印入参：on(默认)/off（middleware 读取）
     GYL_SERVICE_NAME       服务名字段，默认 gylapi
-    GYL_ENV                环境字段，默认 unknown
+
+JSON 固定字段只留 ts/level/event：request_id/env/pid/client_ip/user_agent 不再逐行打印
+（env 改由 gunicorn 启动日志打印一次）。ts 为本地时间 YYYY-MM-DD HH:MM:SS。
 
 兼容：旧的 GYL_LOG_JSON=false 会同时降级为 text；新键显式存在时以新键为准。
 """
@@ -33,7 +34,7 @@ import re
 import socket
 import sys
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -210,17 +211,15 @@ class JsonFormatter(logging.Formatter):
         self._hostname = hostname
 
     def format(self, record: logging.LogRecord) -> str:
-        # 精简模式：固定值字段（logger/service/host/message）每行都一样，
-        # event 已表达事件名、message 与之重复；WARNING+ 才带代码定位字段。
-        # env/pid 保留：多环境/多 worker 聚合时用于区分来源。
+        # 固定字段只留 ts/level/event：request_id/env/pid 每行重复且价值低，
+        # env 由 gunicorn 启动日志打印一次，request_id 仍保留在响应头 X-Request-Id。
+        # WARNING+ 才带代码定位字段。
         compact = self._config.compact
+        local_ts = datetime.fromtimestamp(record.created).astimezone()
         payload: dict[str, Any] = {
-            "ts": datetime.fromtimestamp(record.created, tz=timezone.utc).isoformat(),
+            "ts": local_ts.strftime("%Y-%m-%d %H:%M:%S"),
             "level": record.levelname,
             "event": _event_of(record) or "log",
-            "request_id": get_request_id(),
-            "env": self._config.env,
-            "pid": record.process,
         }
         if not compact:
             payload.update(

@@ -61,6 +61,17 @@ _CODE_PARSE_LIMIT = 4 * 1024
 _CODE_FAIL = 50000  # 与 api.legacy.CODE_FAIL 一致；此处避免 core 依赖 api 层
 
 
+def _is_business_failure(body: bytes) -> bool:
+    """响应体 code=50000 判定；非 JSON / 解析失败一律视为非业务失败。"""
+    if not body:
+        return False
+    try:
+        payload = json.loads(body)
+    except Exception:  # noqa: BLE001 - 非 JSON 响应（文件/文本）不参与判定
+        return False
+    return isinstance(payload, dict) and payload.get("code") == _CODE_FAIL
+
+
 def _record_business_failure(method: str, route: str, body: bytes) -> None:
     """解析响应体 code=50000 时给业务失败计数器 +1；任何异常都旁路。
 
@@ -70,8 +81,7 @@ def _record_business_failure(method: str, route: str, body: bytes) -> None:
     if not body or not _METRICS_ENABLED:
         return
     try:
-        payload = json.loads(body)
-        if isinstance(payload, dict) and payload.get("code") == _CODE_FAIL:
+        if _is_business_failure(body):
             BUSINESS_FAILURE_TOTAL.labels(method, route).inc()
     except Exception:  # noqa: BLE001 - 指标旁路
         pass
@@ -162,9 +172,7 @@ class RequestContextMiddleware:
         started = time.perf_counter()
         status_code = 500
         response_started = False
-        user_agent = headers.get(b"user-agent", b"").decode("latin-1", errors="replace")
-        client = scope.get("client")
-        client_ip = client[0] if client else ""
+        had_exception = False
 
         # 旁路记录请求体：只在开关打开且 body 未超阈值时缓存分片，
         # 转发给下游的 message 原样返回，不改变 FastAPI 对 body 的消费语义。
@@ -206,6 +214,7 @@ class RequestContextMiddleware:
         try:
             await self.app(scope, receive_wrapper, send_wrapper)
         except Exception:
+            had_exception = True
             error_logger.exception(
                 "unhandled_exception",
                 extra={
@@ -248,23 +257,25 @@ class RequestContextMiddleware:
                 _record_business_failure(
                     scope.get("method", ""), route_label, bytes(response_prefix)
                 )
-            access_extra: dict[str, Any] = {
-                "event": "http_access",
-                "method": scope.get("method", ""),
-                # path 与 route 在绝大多数路由上完全一致（本服务无带参路径），
-                # 只保留实际 path；route 仍用于 Prometheus 标签聚合。
-                "path": scope.get("path", ""),
-                "status": status_code,
-                "duration_ms": duration_ms,
-                "client_ip": client_ip,
-            }
-            if _body_logging_enabled():
-                params = _build_access_params(scope.get("query_string", b""), body_chunks)
-                if params is not None:
-                    access_extra["params"] = params
-            ua_label = _ua_label(user_agent)
-            if ua_label:
-                access_extra["user_agent"] = ua_label
-            logger.info("http_access", extra=access_extra)
+            # 只在异常请求时打访问日志（HTTP >=400 / 业务 code=50000 / 未捕获异常），
+            # 成功请求完全静默，避免正常流量淹没问题；指标统计不受影响。
+            # 字段只留排障必要项：client_ip/user_agent/request_id/env/pid 不再打印。
+            business_failed = _is_business_failure(bytes(response_prefix))
+            failed = had_exception or status_code >= 400 or business_failed
+            if failed:
+                access_extra: dict[str, Any] = {
+                    "event": "http_access_failed",
+                    "method": scope.get("method", ""),
+                    "path": scope.get("path", ""),
+                    "status": status_code,
+                    "duration_ms": duration_ms,
+                }
+                if business_failed:
+                    access_extra["business_code"] = _CODE_FAIL
+                if _body_logging_enabled():
+                    params = _build_access_params(scope.get("query_string", b""), body_chunks)
+                    if params is not None:
+                        access_extra["params"] = params
+                logger.warning("http_access_failed", extra=access_extra)
             reset_current_path(path_token)
             reset_request_id(token)

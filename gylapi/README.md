@@ -102,8 +102,10 @@ cd /home/gyl/ns_service
 
 日志说明（2026-12-09 优化）：
 - stdout 与文件统一 JSON（`GYL_LOG_CONSOLE_FORMAT=json` / `GYL_LOG_FILE_FORMAT=json`）；本地 `local` 保持 `text` 便于人眼排查。
-- gunicorn/uvicorn 启动日志单独写 `logs/gunicorn.log`，不再与业务日志混在一起；uvicorn.access 已关闭，访问日志只由 middleware 输出一条。
-- `GYL_LOG_COMPACT=on`（默认）：JSON 日志省去每行为固定值的 `logger`/`service`/`host`、与 `event` 重复的 `message`；`WARNING+` 仍保留 `module`/`func`/`line` 便于定位。设 `off` 可恢复全字段。
+- gunicorn/uvicorn 启动日志单独写 `logs/gunicorn.log`，不再与业务日志混在一起；uvicorn.access 已关闭。**启动时会打一条 `gylapi startup env=... bind=... workers=...`，env 只在这里看，业务日志不再逐行带 env。**
+- **成功请求完全不打访问日志**（gylapi 与 gyl_forward 两侧都不打）；只在 HTTP >=400、业务 `code=50000`、未捕获异常时打一条 WARNING 级 `http_access_failed`，附 `method`/`path`/`status`/`duration_ms`/`params`/`business_code`。流量量、耗时仍由 `gylapi_http_requests_total` / `gylapi_http_request_duration_seconds` 全量统计，不受影响。需要核对成功请求的转发走向时开 `GYL_FORWARD_TRACE=true` 看 `route_decision`。
+- JSON 固定字段只留 `ts`/`level`/`event`：`ts` 为本地时间 `YYYY-MM-DD HH:MM:SS`（原先是 UTC ISO，比北京时间差 8 小时）；`request_id`/`env`/`pid`/`client_ip`/`user_agent` 不再逐行打印（request_id 仍在响应头 `X-Request-Id`）。
+- `GYL_LOG_COMPACT=on`（默认）：省去 `logger`/`service`/`host`/`message` 等固定字段；`WARNING+` 仍保留 `module`/`func`/`line` 便于定位。设 `off` 可恢复全字段。
 - 业务失败指标 `gylapi_business_failure_total{method,route}` 专门统计 HTTP 200 但 `code=50000` 的旧契约失败，用于告警（仅看 HTTP status 无法发现）。
 
 ## 步骤 4：验证

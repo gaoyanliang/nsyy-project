@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import json
+import logging
 from pathlib import Path
 from typing import Any
 
@@ -490,6 +491,28 @@ def test_trace_fallback_logs_reason(
     legacy_app().test_client().post("/gyl/scs/vip_list")
     messages = [r.getMessage() for r in _trace_records(caplog)]
     assert any("event=fallback_to_legacy" in m and "reason=connect_error" in m for m in messages)
+
+
+def test_successful_forward_logs_nothing_but_failure_still_logs(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """成功转发不打 INFO 日志；仅异常/回退记录，避免正常流量淹没问题。"""
+    enable(monkeypatch, SHIFT_CHANGE)
+    caplog.set_level("INFO", logger="gyl_forward")
+    proxy.SESSION.exc = None
+
+    def _gyl_forward_logs() -> list[Any]:
+        return [r for r in caplog.records if r.name == "gyl_forward"]
+
+    legacy_app().test_client().post("/gyl/scs/vip_list")
+    assert _gyl_forward_logs() == [], "成功转发不应打印任何 gyl_forward 日志"
+
+    caplog.clear()
+    proxy.SESSION.exc = requests.exceptions.ConnectionError("refused")
+    legacy_app().test_client().post("/gyl/scs/vip_list")
+    messages = [r.getMessage() for r in _gyl_forward_logs()]
+    assert any("reason=connect_error" in m for m in messages)
+    assert any(r.levelno >= logging.WARNING for r in _gyl_forward_logs())
 
 
 def test_trace_env_promotes_to_info(

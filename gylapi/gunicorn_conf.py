@@ -27,6 +27,37 @@ for _stale in _multiproc_dir.glob("*.db"):
 os.environ["PROMETHEUS_MULTIPROC_DIR"] = str(_multiproc_dir)
 
 
+def _selected_env() -> str:
+    """读取当前环境名（master 启动期执行，此时 gylapi 统一配置尚未 import）。
+
+    与 gyl_forward/config.py 的规则一致：外部 GYL_ENV > gyl.env.active > local。
+    """
+    raw = os.getenv("GYL_ENV", "").strip().lower()
+    if raw:
+        return raw
+    _config_dir = Path(os.getenv("GYL_CONFIG_DIR", str(Path(__file__).resolve().parents[1] / "config")))
+    try:
+        for line in (_config_dir / "gyl.env.active").read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if line.startswith("export "):
+                line = line[len("export ") :].lstrip()
+            if line.startswith("GYL_ENV=") and not line.startswith("#"):
+                return line.split("=", 1)[1].strip().strip("'\"").lower()
+    except OSError:
+        pass
+    return "local"
+
+
+def on_starting(server) -> None:  # noqa: ANN001 - gunicorn 钩子签名
+    """启动时把环境信息打一条到 gunicorn.log，业务日志不再逐行带 env。"""
+    server.log.info(
+        "gylapi startup env=%s bind=%s workers=%s",
+        _selected_env(),
+        bind,
+        workers,
+    )
+
+
 def worker_init() -> None:
     """worker fork 后、加载 app 前再次确保环境变量就位（preload 场景也安全）。"""
     os.environ["PROMETHEUS_MULTIPROC_DIR"] = str(_multiproc_dir)

@@ -323,15 +323,8 @@ def call_upstream(
             "fallback", request_id, reason="upstream_404", duration_ms=duration
         )
 
-    logger.info(
-        "forwarded method=%s path=%s domain=%s status=%s duration_ms=%s request_id=%s",
-        method,
-        path,
-        rule.domain,
-        response.status_code,
-        duration,
-        request_id,
-    )
+    # 成功转发不打日志：正常流量由 gylapi 侧指标统计，只有异常/回退才记录，
+    # 避免成功请求淹没问题。需要核对流量走向时开 GYL_FORWARD_TRACE 看 route_decision。
     return UpstreamResult(
         "forwarded",
         request_id,

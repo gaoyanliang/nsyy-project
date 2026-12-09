@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -55,7 +56,7 @@ def test_metrics_endpoint() -> None:
     assert "gylapi_http_requests_total" in response.text
 
 
-def test_json_log_formatter_contains_request_id_and_sanitizes() -> None:
+def test_json_log_formatter_is_minimal_and_sanitizes() -> None:
     token = set_request_id("req-42")
     try:
         formatter = JsonFormatter(LogConfig(service_name="gylapi", env="test"), "host-1")
@@ -71,13 +72,11 @@ def test_json_log_formatter_contains_request_id_and_sanitizes() -> None:
         record.password = "<test-value>"
         record.nested = {"token": "<test-value>", "safe": "ok"}
         payload = json.loads(formatter.format(record))
-        assert payload["request_id"] == "req-42"
-        # 默认精简：固定字段不重复打印，但 env/pid 保留用于多环境/多 worker 区分
-        assert payload["env"] == "test"
-        assert "pid" in payload
-        assert "service" not in payload and "logger" not in payload and "message" not in payload
-        # WARNING+ 才带代码定位字段；本例是 INFO，不应出现
-        assert "module" not in payload and "line" not in payload
+        # 固定字段只留 ts/level/event；request_id/env/pid 不再逐行打印
+        assert set(payload) == {"ts", "level", "event", "password", "nested"}
+        assert payload["level"] == "INFO" and payload["event"] == "hello"
+        # ts 本地时间 YYYY-MM-DD HH:MM:SS，无 T/时区/微秒
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", payload["ts"])
         assert payload["password"] == "***"
         assert payload["nested"]["token"] == "***"
         assert payload["nested"]["safe"] == "ok"
@@ -211,46 +210,59 @@ def test_current_path_contextvar_set_and_reset() -> None:
     assert get_current_path() == ""
 
 
-def test_access_log_includes_raw_params_and_no_route(
+def test_success_request_is_silent_but_failure_logs_raw_params(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """访问日志打印原始入参（不做业务数据脱敏）；path 与 route 重复，只保留 path。"""
-    # 用一个会回显入参的假路由，避免真实业务逻辑/DB 依赖。
+    """成功请求不打访问日志；code=50000 的失败请求才打，且原样打印入参、只留 path。"""
     from fastapi import Body, FastAPI, Request
 
     from gylapi.middleware import RequestContextMiddleware
 
     app = FastAPI()
+    fail_mode = {"on": False}
 
     @app.post("/scs/shift_data_by_key")
     def fake_shift_data_by_key(payload: dict = Body(...), request: Request = None) -> dict:  # type: ignore[assignment]
         # 声明 body 参数，确保 middleware 的 receive_wrapper 能捕获到请求体。
+        if fail_mode["on"]:
+            return {"code": 50000, "res": "boom"}
         return {"code": 20000, "data": payload}
 
     app.add_middleware(RequestContextMiddleware)
     monkeypatch.setenv("GYL_LOG_ACCESS_BODY", "on")
-    monkeypatch.setenv("GYL_LOG_ACCESS_UA", "off")
 
-    caplog.set_level(logging.INFO, logger="gylapi.access")
-    with caplog.at_level(logging.INFO, logger="gylapi.access"):
+    payload = {
+        "dept_id": 100,
+        "patient_name": "张三",
+        "patient_id": "12345678",
+        "password": "secret123",
+        "time_slot": "08:00-16:00",
+    }
+    url = "/scs/shift_data_by_key?shift_date=2026-12-04"
+
+    def _access_records() -> list[Any]:
+        return [r for r in caplog.records if getattr(r, "event", "") == "http_access_failed"]
+
+    with caplog.at_level(logging.WARNING, logger="gylapi.access"):
         client = TestClient(app)
-        response = client.post(
-            "/scs/shift_data_by_key?shift_date=2026-12-04",
-            json={
-                "dept_id": 100,
-                "patient_name": "张三",
-                "patient_id": "12345678",
-                "password": "secret123",
-                "time_slot": "08:00-16:00",
-            },
-        )
-    assert response.status_code == 200
+        assert client.post(url, json=payload).status_code == 200
+    assert _access_records() == [], "成功请求不应打印访问日志"
 
-    access = [r for r in caplog.records if getattr(r, "event", "") == "http_access"]
-    assert access, "应有一条 http_access 日志"
+    fail_mode["on"] = True
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger="gylapi.access"):
+        response = client.post(url, json=payload)
+    assert response.status_code == 200  # 旧契约失败仍是 HTTP 200
+
+    access = _access_records()
+    assert access, "code=50000 必须打失败访问日志"
     record = access[-1]
+    assert getattr(record, "levelname", "") == "WARNING"
     assert getattr(record, "path", "") == "/scs/shift_data_by_key"
+    assert getattr(record, "business_code", "") == 50000
     assert not hasattr(record, "route"), "route 与 path 重复，不应再输出"
+    assert not hasattr(record, "request_id") and not hasattr(record, "client_ip")
+    assert not hasattr(record, "user_agent") and not hasattr(record, "pid")
 
     params = getattr(record, "params", None)
     assert isinstance(params, dict)
@@ -261,16 +273,11 @@ def test_access_log_includes_raw_params_and_no_route(
     assert params["password"] == "secret123"  # 原始入参不脱敏
     assert params["time_slot"] == "08:00-16:00"  # 普通字段保留
 
-    rendered = json.dumps(params, ensure_ascii=False)
-    assert "张三" in rendered
-    assert "secret123" in rendered
-    assert "12345678" in rendered
 
-
-def test_access_log_body_can_be_disabled(
+def test_access_log_body_can_be_disabled_on_failure(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """GYL_LOG_ACCESS_BODY=off 时访问日志不打印 params。"""
+    """失败请求在 GYL_LOG_ACCESS_BODY=off 时不打印 params。"""
     from fastapi import FastAPI
 
     from gylapi.middleware import RequestContextMiddleware
@@ -279,16 +286,15 @@ def test_access_log_body_can_be_disabled(
 
     @app.get("/ping")
     def ping() -> dict:
-        return {"ok": True}
+        return {"code": 50000, "res": "boom"}
 
     app.add_middleware(RequestContextMiddleware)
     monkeypatch.setenv("GYL_LOG_ACCESS_BODY", "off")
-    monkeypatch.setenv("GYL_LOG_ACCESS_UA", "off")
 
-    with caplog.at_level(logging.INFO, logger="gylapi.access"):
+    with caplog.at_level(logging.WARNING, logger="gylapi.access"):
         TestClient(app).get("/ping?secret_token=abc")
 
-    access = [r for r in caplog.records if getattr(r, "event", "") == "http_access"]
+    access = [r for r in caplog.records if getattr(r, "event", "") == "http_access_failed"]
     assert access
     assert not hasattr(access[-1], "params"), "关闭后不应有 params 字段"
 
@@ -464,6 +470,40 @@ def test_business_failure_metric_ignores_success_and_non_json(
     middleware._record_business_failure("GET", "/health/liveness", b"plain text")
     middleware._record_business_failure("POST", "/scs/sign", b"")
     assert calls == []
+
+
+def test_gunicorn_startup_logs_env_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """env 只在 gunicorn 启动日志打印一次，且按 active 文件读取。"""
+    import importlib.util
+    import tempfile
+
+    conf_path = Path(__file__).resolve().parents[1] / "gunicorn_conf.py"
+    spec = importlib.util.spec_from_file_location("gyl_gunicorn_conf_test", conf_path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    tmp_dir = Path(tempfile.mkdtemp(prefix="gyl_gunicorn_"))
+    monkeypatch.setenv("GYL_CONFIG_DIR", str(tmp_dir))
+    monkeypatch.delenv("GYL_ENV", raising=False)
+    (tmp_dir / "gyl.env.active").write_text("GYL_ENV=prod\n", encoding="utf-8")
+    spec.loader.exec_module(module)
+
+    assert module._selected_env() == "prod"
+    messages: list[str] = []
+
+    class _FakeLog:
+        def info(self, fmt: str, *args: object) -> None:
+            messages.append(fmt % args if args else fmt)
+
+    class _FakeServer:
+        log = _FakeLog()
+
+    module.on_starting(_FakeServer())
+    assert len(messages) == 1
+    assert "env=prod" in messages[0]
+
+    # 外部 GYL_ENV 覆盖 active 文件
+    monkeypatch.setenv("GYL_ENV", "local")
+    assert module._selected_env() == "local"
 
 
 def test_metrics_metadata_served_from_same_origin() -> None:
