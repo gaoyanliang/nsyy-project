@@ -39,3 +39,8 @@ def include_domains(app: FastAPI) -> None:
         from .pre_hospital_system.router import router as phs_router
 
         app.include_router(phs_router)
+
+    if domain_enabled("REHAB"):
+        from .rehab.router import router as rehab_router
+
+        app.include_router(rehab_router)

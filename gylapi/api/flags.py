@@ -4,7 +4,7 @@
 - 只有开关打开时，该域的路由才注册到 app；关闭等同于旧服务继续承载。
 - 环境变量：``GYL_FEATURE_APP_VERSION`` / ``GYL_FEATURE_DISCHARGE_RISK`` /
   ``GYL_FEATURE_SHIFT_CHANGE`` / ``GYL_FEATURE_HOSPITAL_CLASS`` /
-  ``GYL_FEATURE_PRE_HOSPITAL_SYSTEM``。
+  ``GYL_FEATURE_PRE_HOSPITAL_SYSTEM`` / ``GYL_FEATURE_REHAB``。
 """
 
 from __future__ import annotations

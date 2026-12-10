@@ -18,6 +18,14 @@
 | `hospital_class`（院内讲座） | 1（type 分发 12 操作） | `GYL_FEATURE_HOSPITAL_CLASS` / `GYL_FORWARD_HOSPITAL_CLASS` | 已开启切流；回滚时双开关同时改 false |
 | `pre_hospital_system`（院前急救） | 9 路径 / 15 method 组合 | `GYL_FEATURE_PRE_HOSPITAL_SYSTEM` / `GYL_FORWARD_PRE_HOSPITAL_SYSTEM` | 新增，默认关闭；灰度时双开关同时打开 |
 
+## 新业务域（非迁移）
+
+| 域 | 路由 | 开关 | 备注 |
+|---|---|---|---|
+| `rehab`（康复排班） | 16 | `GYL_FEATURE_REHAB` | 新业务，老 Flask 无对应实现，不配 `GYL_FORWARD_*`；默认关闭 |
+
+`rehab` 启用前需先执行 `gylapi/api/rehab/sql/rehab_schema.sql` 建表，导入人员名单（含入职日期与年假天数），再运行历史回填。回填默认只演练，CLI 加 `--write` 或 API 传 `confirm=true` 才写库；按日期区间重建幂等，人工维护行保留。调休（次日起一个自然月、跨年清零）与年假（默认 5 天/人/年、可按人配置）的完整规则及验收数据见 [`gylapi/api/rehab/README.md`](api/rehab/README.md)。
+
 `pre_hospital_system` 灰度要点：
 - 路由 `/gyl/phs/*`（9 路径，其中 6 条同时支持 GET），响应为 compact 契约（成功 `code/data`，失败 `code/res`）；关闭时流量仍走老 Flask。
 - 登记操作人、医护/司机/调度统计名单与车牌白名单已外置到域 `config.py`（不可变常量）；SQL 全参数化，统计基于分页前全量数据。
