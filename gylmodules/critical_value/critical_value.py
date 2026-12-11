@@ -13,7 +13,7 @@ import time
 from apscheduler.schedulers.background import BackgroundScheduler
 
 from gylmodules import global_config, global_tools
-from gylmodules.critical_value import cv_config
+from gylmodules.critical_value import cv_config, cv_time
 from gylmodules.critical_value.cv_notice import alert_async
 from gylmodules.utils.db_utils import DbUtil
 
@@ -423,14 +423,21 @@ def manual_cv_feedback(record):
 
 """作废危急值"""
 def invalid_crisis_value(cv_ids, cv_source, invalid_info, invalid_remote: bool = False):
+    invalid_info = dict(invalid_info)
+    adjusted = False
     # 从内存中移除
     del_keys = []
     for cv_id in cv_ids:
         key = cv_id + '_' + str(cv_source)
+        record = read_cache(key)
         ret = delete_cache(key)
         if ret == 0:
             continue
         del_keys.append(cv_id)
+        # 作废时间跟随该危急值的时间轴
+        if not adjusted and record:
+            invalid_info['invalid_time'] = cv_time.fmt(cv_time.virtual_now(record))
+            adjusted = True
         if invalid_remote and not global_config.run_in_local:
             invalid_remote_crisis_value(cv_id, cv_source)
 
@@ -657,6 +664,7 @@ def manual_report_cv(json_data):
     json_data['cv_source'] = cv_config.CV_SOURCE_MANUAL
     json_data['alertdt'] = str(datetime.now())[:19]
     json_data['time'] = str(datetime.now())[:19]
+    json_data['received_dt'] = json_data['time']
     json_data['state'] = cv_config.CREATED_STATE
 
     if not json_data.get('patient_name'):
@@ -742,7 +750,17 @@ def create_cv_by_system(json_data, cv_source):
     cvd['cv_source'] = cv_source
     cvd['alertman'] = json_data.get('ALERTMAN') if json_data.get('ALERTMAN') else '0'
     cvd['alertdt'] = json_data.get('ALERTDT')
-    cvd['time'] = str(datetime.now())[:19]
+    received_dt = datetime.now().replace(microsecond=0)
+    cvd['received_dt'] = cv_time.fmt(received_dt)
+    alert_dt = cv_time.parse_dt(cvd['alertdt'])
+    delta, shifted_seconds = cv_time.compute_shift(alert_dt, received_dt)
+    if alert_dt is None:
+        logger.warning("危急值 ALERTDT 解析失败，时间轴不顺延 cv_id=%s alertdt=%r",
+                       cvd.get('cv_id'), cvd['alertdt'])
+    elif shifted_seconds:
+        logger.info("危急值时间轴顺延 cv_id=%s alertdt=%s received=%s delta=%s seconds",
+                    cvd.get('cv_id'), cvd['alertdt'], cvd['received_dt'], delta)
+    cvd['time'] = cv_time.fmt(received_dt + timedelta(seconds=shifted_seconds))
     cvd['state'] = cv_config.CREATED_STATE
 
     if cvd['alertman'] == '0':
@@ -872,6 +890,7 @@ def create_cv_by_system(json_data, cv_source):
     if json_data.get('REPORTID') or json_data.get('RESULTID'):
         cvd['report_id'] = json_data.get('RESULTID', '0') if int(cv_source) == 3 else json_data.get('REPORTID', '0')
     if int(cv_source) != 3 or (int(cv_source) == 3 and '床旁' in cvd['cv_name']) or int(cvd['alert_dept_id']) == 1000800:
+        # 检查时间来自第三方，与 alertdt 同源，保持原样
         cvd['jianchasj'] = cvd['alertdt']
     if json_data.get('RPT_ITEMID'):
         cvd['rpt_item_id'] = json_data.get('RPT_ITEMID', '0') if json_data.get('RPT_ITEMID') else '0'
@@ -891,7 +910,6 @@ def create_cv_by_system(json_data, cv_source):
     # 插入危机值
     fileds = ','.join(cvd.keys())
     args = str(tuple(cvd.values()))
-    logger.info(f" ======> 插入危机值: {cvd['cv_id']} 上报时间 {cvd['alertdt']} 创建时间 {cvd['time']} ")
     insert_sql = f"INSERT INTO nsyy_gyl.cv_info ({fileds}) VALUES {args}"
     last_rowid = db.execute(insert_sql, need_commit=True)
     if last_rowid == -1:
@@ -917,6 +935,11 @@ def create_cv_by_system(json_data, cv_source):
 
     key = cvd['cv_id'] + '_' + str(cv_source)
     write_cache(key, record)
+
+    # 时间偏差超过阈值时推送提醒（异步在函数内部处理，失败不影响危急值入库）
+    if delta is not None:
+        cv_time.notify_skew(cvd['cv_id'], cv_source, alert_dt, received_dt, delta,
+                            cvd.get('patient_name', ''))
 
 
 """
@@ -1071,9 +1094,6 @@ def push(json_data):
     db = DbUtil(global_config.DB_HOST, global_config.DB_USERNAME, global_config.DB_PASSWORD,
                 global_config.DB_DATABASE_GYL)
 
-    timer = datetime.now()
-    timer = timer.strftime("%Y-%m-%d %H:%M:%S")
-
     # 护理（病区护士站 门诊 急诊） -> 医生
     if push_type == 1:
         # 同步更新常量中的状态
@@ -1081,6 +1101,8 @@ def push(json_data):
         value = read_cache(key)
         if not value:
             return
+        # nurse_send_time 同样跟随该危急值的时间轴
+        timer = cv_time.fmt(cv_time.virtual_now(value))
         if int(value['state']) < cv_config.NOTIFICATION_DOCTOR_STATE:
             # 更新危机值状态为 【通知医生】
             update_sql = 'UPDATE nsyy_gyl.cv_info SET state = %s, nurse_send_time = %s ' \
@@ -1114,14 +1136,13 @@ def confirm_receipt_cv(json_data):
 
     db = DbUtil(global_config.DB_HOST, global_config.DB_USERNAME, global_config.DB_PASSWORD,
                 global_config.DB_DATABASE_GYL)
-    timer = datetime.now()
-    timer = timer.strftime("%Y-%m-%d %H:%M:%S")
     if confirm_type == 0:
         # 同步更新常量中的状态
         key = cv_id + '_' + str(cv_source)
         value = read_cache(key)
         if not value:
             return
+        timer = cv_time.fmt(cv_time.virtual_now(value))
         if int(value['state']) < cv_config.NURSE_RECV_STATE:
             # 更新危机值状态为 【护理确认接收】
             update_sql = 'UPDATE nsyy_gyl.cv_info SET state = %s, nurse_recv_id = %s, nurse_recv_name = %s,' \
@@ -1145,6 +1166,7 @@ def confirm_receipt_cv(json_data):
         value = read_cache(key)
         if not value:
             return
+        timer = cv_time.fmt(cv_time.virtual_now(value))
 
         if int(value['state']) < cv_config.DOCTOR_RECV_STATE:
             # 更新危机值状态为 【医生确认接收】
@@ -1169,8 +1191,8 @@ def nursing_records(json_data):
     cv_id = json_data.get("cv_id")
     cv_source = json_data.get("cv_source")
     record = json_data.get("record")
-    timer = datetime.now()
-    timer = timer.strftime("%Y-%m-%d %H:%M:%S")
+    cv_record = read_cache(cv_id + '_' + str(cv_source)) or {}
+    timer = cv_time.fmt(cv_time.virtual_now(cv_record))
 
     db = DbUtil(global_config.DB_HOST, global_config.DB_USERNAME, global_config.DB_PASSWORD,
                 global_config.DB_DATABASE_GYL)
@@ -1187,8 +1209,7 @@ def doctor_handle_cv(json_data):
     handler_id = json_data.get("handler_id")
     handler_name = json_data.get("handler_name")
     cvs = json_data.get('cvs')
-    cur_time = datetime.now()
-    timer = cur_time.strftime("%Y-%m-%d %H:%M:%S")
+    real_now = datetime.now()
 
     db = DbUtil(global_config.DB_HOST, global_config.DB_USERNAME, global_config.DB_PASSWORD,
                 global_config.DB_DATABASE_GYL)
@@ -1198,17 +1219,6 @@ def doctor_handle_cv(json_data):
     if not timeout:
         timeout = 10 * 60
 
-
-    cvids = [str(item.get('cv_id')) for item in cvs]
-    cvids = ','.join([f"'{item}'" for item in cvids])
-    sql = f"""SELECT MIN(doctor_recv_time) AS doctor_recv_time FROM nsyy_gyl.cv_info WHERE cv_id in ({cvids})"""
-    doctor_recv_time = db.query_one(sql)
-    doctor_recv_time = doctor_recv_time.get('doctor_recv_time')
-    if doctor_recv_time:
-        doctor_recv_time = doctor_recv_time.strftime("%Y-%m-%d %H:%M:%S")
-    else:
-        doctor_recv_time = (datetime.now() - timedelta(minutes=10)).strftime('%Y-%m-%d %H:%M:%S')
-
     for cv in cvs:
         cv_id = cv.get("cv_id")
         method = cv.get('method')
@@ -1216,6 +1226,17 @@ def doctor_handle_cv(json_data):
         query_sql = f'select * from nsyy_gyl.cv_info where cv_id = \'{cv_id}\' and cv_source = {cv_source}'
         record = db.query_one(query_sql)
         if int(record.get('state')) < cv_config.DOCTOR_HANDLE_STATE:
+            # 每条危急值可能有自己的时间轴，按记录单独计算虚拟时钟
+            cur_time = cv_time.virtual_now(record, real_now)
+            timer = cv_time.fmt(cur_time)
+            if record.get('doctor_recv_time'):
+                doctor_recv_time = record['doctor_recv_time'].strftime("%Y-%m-%d %H:%M:%S")
+            else:
+                # 医生未单独确认接收时按“处理时间 - 10 秒”补接收时间；
+                # 夹到本条记录的时间轴起点，避免出现医生接收早于 alertdt/本地接收的倒挂。
+                fallback = cv_time.clamp_to_record_start(record, cur_time - timedelta(seconds=10))
+                doctor_recv_time = cv_time.fmt(fallback)
+
             create_time = datetime.strptime(create_time, "%a, %d %b %Y %H:%M:%S GMT")
             update_total_timeout_sql = ''
             if (cur_time - create_time).seconds > int(timeout):
@@ -1665,7 +1686,7 @@ def safe_post(data, method_name, timeout=5, max_retries=3, backoff_factor=1):
                                      headers={"Content-Type": "application/xml", "Methodname": method_name},
                                      data=data)
             response.raise_for_status()  # 检查 HTTP 状态码
-            # print(f"{datetime.now()} 危机值同步 HIS 成功: {response.text}")
+            print(f"{datetime.now()} 危机值同步 HIS 成功: {response.text}")
             return response.text  # 成功则返回响应数据
         except Exception as e:
             last_exception = e
@@ -1767,7 +1788,7 @@ def send_to_his(cv_record):
     his_sync_data = cv_config.HIS_SYNCHRONIZE_DATA \
         .replace('{msg_id}', str(cv_record.get('cv_id')) + "_" + rand_str) \
         .replace('{event_id}', str(cv_record.get('cv_id')) + "_" + rand_str) \
-        .replace('{creat_time}', datetime.now().strftime("%Y-%m-%d %H:%M:%S")) \
+        .replace('{creat_time}', cv_time.fmt(cv_time.virtual_now(cv_record))) \
         .replace('{weijizhiwbid}', str(cv_record.get('cv_id'))) \
         .replace('{weijizhiid}', str(cv_record.get('cv_id'))) \
         .replace('{bingrenid}', str(patient_data[0].get('病人ID')) if patient_data[0].get('病人ID') else '0') \
@@ -1830,7 +1851,7 @@ def send_to_his(cv_record):
         .replace('{chakanysid}', str(cv_record.get('doctor_recv_id')) if cv_record.get('doctor_recv_id') else '0') \
         .replace('{chakanysxm}', cv_record.get('doctor_recv_name') if cv_record.get('doctor_recv_name') else '0')
 
-    # print(his_sync_data)
+    print(his_sync_data)
     safe_post(his_sync_data, 'WeiJZInfoAdd')
 
 

@@ -74,6 +74,16 @@ CV_TEMPLATE_REDIS_KEY = 'CV_TEMPLATE'
 # ip站点 自动启动危急值程序失败
 ALERT_FAIL_IPS_REDIS_KEY = 'CV_ALERT_FAIL_IPS'
 
+# 危急值时间偏差修正
+# 总开关：关闭后不再顺延时间轴，也不推送偏差提醒
+CV_TIME_SKEW_FIX_ENABLED = True
+# 微信提醒阈值：alertdt 与本地接收时间相差超过该秒数（正负方向都提醒）
+CV_TIME_SKEW_WX_SECONDS = 300
+# 顺延上限：第三方时间超前超过该秒数时，只按该上限顺延并提醒
+CV_TIME_SKEW_MAX_SECONDS = 1800
+# 偏差提醒去重 key（按 cv_id:cv_source）
+CV_TIME_SKEW_NOTICE_REDIS_KEY = 'CV_TIME_SKEW_NOTICE:{}'
+
 
 patient_type_map = {
     1: '1',  # 门诊
