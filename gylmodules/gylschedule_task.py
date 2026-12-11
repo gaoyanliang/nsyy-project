@@ -12,7 +12,7 @@ from ping3 import ping
 from gylmodules import global_config
 from gylmodules.composite_appointment.ca_server import run_everyday
 from gylmodules.composite_appointment.update_doc_scheduling import do_update, update_today_doc_info
-from gylmodules.critical_value import cv_config
+from gylmodules.critical_value import cv_config, cv_time
 from gylmodules.critical_value.critical_value import call_third_systems_obtain_data, query_baogao_sj
 from apscheduler.schedulers.background import BackgroundScheduler
 
@@ -61,7 +61,7 @@ timeout_d = {1: {'check_time': 'time', 'timeout_filed': 'doctor_recv_timeout',
 
 def handle_timeout_cv():
     # 初始化时间和 Redis 连接
-    cur_time = datetime.now()
+    real_now = datetime.now()
     redis_client = redis.Redis(connection_pool=pool, protocol=2)
 
     # 批量获取并处理数据
@@ -96,6 +96,8 @@ def handle_timeout_cv():
                 continue
 
             check_time = datetime.strptime(check_time_str, "%Y-%m-%d %H:%M:%S")
+            # 所有阶段（含 nurse_send_time）统一跟随危急值时间轴
+            cur_time = cv_time.virtual_now(value, real_now)
             try:
                 timeout = int(value.get(processor['timeout_filed'], 600) or 600)
             except (TypeError, ValueError):
