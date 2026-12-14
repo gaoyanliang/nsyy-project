@@ -306,13 +306,18 @@ def merge_ret_patient_list(patient_list, is_archived):
 
 """更新/新增交接班患者数据"""
 def update_shift_change_data(json_data):
+    shift_type = json_data.get('shift_type')
     shift_classes = json_data.get('shift_classes')
     dept_id = int(json_data.get('patient_dept_id')) if json_data.get('patient_dept_id') else int(
         json_data.get('patient_ward_id'))
+    # 归档表 shift_classes 存完整格式 "类型-班次"（如 "1-2"），而前端只传裸班次 int（1/2/3）。
+    # 必须拼成字符串再比较：若直接传裸 int，MySQL 会把 varchar 列 '1-x' 隐式转成数字 1，
+    # 误命中其他班次的归档记录，导致"未归档却报已归档"。与其他归档检查口径保持一致。
+    archived_classes = f"{shift_type}-{shift_classes}"
     if db.query_one(
         "select * from nsyy_gyl.scs_shift_info where shift_date = %s "
         "and dept_id = %s and shift_classes = %s and archived = 1",
-        (json_data.get('shift_date'), dept_id, shift_classes),
+        (json_data.get('shift_date'), dept_id, archived_classes),
     ):
         raise Exception("该班次已归档无法在修改或新增数据")
 
@@ -360,12 +365,15 @@ def safe_bed_no(bed_no):
 """更新/新增交接班人数数据"""
 def update_patient_count(json_data):
     shift_type = json_data.get('shift_type')
+    # 归档表 shift_classes 存完整格式 "类型-班次"（如 "1-1"），前端只传裸班次 int。
+    # 用完整字符串比较，避免 MySQL 对 varchar 列做隐式数字转换误命中其他班次归档记录。
+    # 与 update_shift_change_data 的归档检查口径保持一致。
+    archived_classes = f"{shift_type}-{json_data.get('shift_classes')}"
 
     if db.query_one(
         "select * from nsyy_gyl.scs_shift_info where shift_date = %s "
         "and dept_id = %s and shift_classes = %s and archived = 1",
-        (json_data.get('shift_date'), int(json_data.get('dept_id')),
-         f"{json_data.get('shift_type')}-{json_data.get('shift_classes')}"),
+        (json_data.get('shift_date'), int(json_data.get('dept_id')), archived_classes),
     ):
         raise Exception("该班次已归档无法再刷新数据，如需刷新数据请先取消归档。慎重操作")
 
@@ -389,12 +397,15 @@ def update_patient_count(json_data):
 
 """更新或新增交班床位信息"""
 def update_shift_change_bed_data(json_data):
+    # 床位数据固定属护士班次（shift_type=2）；归档表 shift_classes 存完整格式 "2-班次"。
+    # 用完整字符串比较，避免 MySQL 对 varchar 列做隐式数字转换误命中其他班次归档记录。
+    # 与 update_shift_change_data 的归档检查口径保持一致。
+    archived_classes = f"2-{json_data.get('shift_classes')}"
 
     if db.query_one(
         "select * from nsyy_gyl.scs_shift_info where shift_date = %s "
         "and dept_id = %s and shift_classes = %s and archived = 1",
-        (json_data.get('shift_date'), int(json_data.get('patient_ward_id')),
-         f"2-{json_data.get('shift_classes')}"),
+        (json_data.get('shift_date'), int(json_data.get('patient_ward_id')), archived_classes),
     ):
         raise Exception("该班次已归档无法再刷新数据，如需刷新数据请先取消归档。慎重操作")
 

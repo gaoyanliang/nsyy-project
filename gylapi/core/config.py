@@ -59,7 +59,9 @@
     GYL_SIGN_ENABLED         签名/云签工具开关，默认 false
     GYL_SIGN_PRIVATE_KEY     base64 DER 私钥（SecretStr，无默认值）
     GYL_SIGN_APP_ID          云签 appId，默认 0
-    GYL_SIGN_SEAL_URL / SIGN_SERVE_URL / SIGN_TS_SERVE_URL / SIGN_UPLOAD_URL
+    GYL_SIGN_SEAL_URL / SIGN_UPLOAD_URL
+    GYL_SIGNING_*            内联签名服务（原 192.168.3.45:8087）的 SOAP/HTTP 地址、
+                             应用凭据与回调地址，全部外置；详见 Settings 字段注释。
     GYL_NOTIFY_ENABLED       通知开关，默认 false
     GYL_SOCKET_PUSH_URL      socket 推送地址，默认空
     GYL_WECHAT_WEBHOOK       企业微信 webhook（SecretStr，无默认值）
@@ -182,9 +184,31 @@ class Settings(BaseSettings):
     sign_private_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
     sign_app_id: int = 0
     sign_seal_url: str = ""
-    sign_serve_url: str = ""
-    sign_ts_serve_url: str = ""
     sign_upload_url: str = ""
+
+    # ---- 内联签名服务（替代原 192.168.3.45:8087，全部外置、默认空）----
+    # SOAP 后端地址（zeep 客户端）
+    signing_ts_wsdl: str = ""                 # 时间戳服务 WSDL
+    signing_cipher_wsdl: str = ""             #  Cipher 签名服务 WSDL
+    # HTTP 后端地址
+    signing_yun_base_url: str = ""            # 云医签 openapi 基址
+    signing_hand_base_url: str = ""           # 手写签名服务基址
+    signing_receive_url: str = ""             # 云医签统一回调地址（原 /receive）
+    signing_pdf_cache_dir: str = ""           # 签章 PDF 落地目录
+    # SOAP / 签章应用凭据（口令类 SecretStr，无硬编码）
+    signing_ts_app_name: str = ""
+    signing_ts_app_pw: SecretStr = Field(default_factory=lambda: SecretStr(""))
+    signing_cipher_app_name: str = ""
+    signing_cipher_app_pw: SecretStr = Field(default_factory=lambda: SecretStr(""))
+    signing_cipher_container: str = ""
+    signing_seal_api_key: str = ""
+    signing_seal_api_secret: SecretStr = Field(default_factory=lambda: SecretStr(""))
+    signing_hand_api_key: str = ""
+    signing_hand_api_secret: SecretStr = Field(default_factory=lambda: SecretStr(""))
+    signing_ca_base64: str = ""               # 验签用 CA 证书（非私钥）
+    # 调用策略
+    signing_verify_ssl: bool = True           # 老实现 verify=False，改为可配且默认校验
+    signing_timeout: int = 10                 # 所有外部 HTTP 统一超时
 
     # ---- 公共工具：通知（webhook 外置，默认关闭） ----
     notify_enabled: bool = False

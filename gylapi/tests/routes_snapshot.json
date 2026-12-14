@@ -6,6 +6,12 @@
     ]
   ],
   [
+    "/hand_signer/opera_sign",
+    [
+      "POST"
+    ]
+  ],
+  [
     "/health/liveness",
     [
       "GET"
@@ -27,6 +33,54 @@
     "/metrics-metadata",
     [
       "GET"
+    ]
+  ],
+  [
+    "/receive",
+    [
+      "POST"
+    ]
+  ],
+  [
+    "/receiver",
+    [
+      "POST"
+    ]
+  ],
+  [
+    "/receiver/yunsign/verifySignData",
+    [
+      "POST"
+    ]
+  ],
+  [
+    "/rehab-board",
+    [
+      "GET"
+    ]
+  ],
+  [
+    "/rehab-forms-board",
+    [
+      "GET"
+    ]
+  ],
+  [
+    "/signer/opera_sign",
+    [
+      "POST"
+    ]
+  ],
+  [
+    "/signer/store_pdf",
+    [
+      "POST"
+    ]
+  ],
+  [
+    "/yun_signer/opera_sign",
+    [
+      "POST"
     ]
   ]
 ]

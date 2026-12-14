@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 
 LOG_DIR="/home/gyl/ns_service/logs"
-PID_FILE="${LOG_DIR}/gylapi_run.pid"
+PID_FILE="${LOG_DIR}/pid.pid"
 
 if [[ ! -f "$PID_FILE" ]]; then
   echo "PID 文件不存在，gylapi 可能未启动"

@@ -6,7 +6,7 @@ set -Eeuo pipefail
 PROJECT_DIR="/home/gyl/ns_service"
 PYTHON_BIN="/home/gyl/.conda/envs/312/bin/python"
 LOG_DIR="${PROJECT_DIR}/logs"
-PID_FILE="${LOG_DIR}/gylapi_run.pid"
+PID_FILE="${LOG_DIR}/pid.pid"
 
 mkdir -p "${LOG_DIR}/prometheus_multiproc"
 

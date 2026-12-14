@@ -41,7 +41,7 @@
 
 关键连接参数：`GYL_DB_HOST/PORT/PASSWORD/NAME`、`GYL_REDIS_HOST/PORT/DB/PASSWORD`、`GYL_HIS_PG_HOST/PORT/DBNAME/PASSWORD`。口令类字段无代码默认值，必须由部署侧注入。
 
-按需启用的公共工具（默认全部关闭，凭据外置）：`GYL_ORACLE_ENABLED` + `GYL_ORACLE_SYSTEMS`（JSON）、`GYL_SQLSERVER_ENABLED`、`GYL_SIGN_ENABLED`、`GYL_NOTIFY_ENABLED`、`GYL_DOCTOR_SYNC_ENABLED`。签名接口 `/scs/sign` 依赖 `GYL_SIGN_ENABLED` 及 5 个 `GYL_SIGN_*` URL/私钥配置。
+按需启用的公共工具（默认全部关闭，凭据外置）：`GYL_ORACLE_ENABLED` + `GYL_ORACLE_SYSTEMS`（JSON）、`GYL_SQLSERVER_ENABLED`、`GYL_SIGN_ENABLED`、`GYL_NOTIFY_ENABLED`、`GYL_DOCTOR_SYNC_ENABLED`。签名接口 `/scs/sign` 依赖 `GYL_SIGN_ENABLED`、`GYL_SIGN_PRIVATE_KEY` 与 `GYL_SIGNING_*` 内联签名配置。
 
 `GYL_ORACLE_CLIENT_LIB_DIR`（默认空）：非空时以 thick 模式初始化 python-oracledb，Oracle 11g（如 `ydhl`）必须如此，否则 thin 模式报 `DPY-3010`。线上已设为 `/usr/lib/oracle/21/client64/lib`（与老实现一致）；本地要跑全量 batch 需先装 Instant Client 并指向其 lib 目录，留空则保持 thin 模式（只能连 12c+ 的 `newzt` 等）。
 
@@ -107,7 +107,7 @@
 
 ### 3.3 定时任务
 
-见 `deploy/scheduled_task/crontab.example`，普通用户 crontab（无需 sudo），独立进程不进 gunicorn：
+见 `deploy/crontab.example`，普通用户 crontab（无需 sudo），独立进程不进 gunicorn：
 
 - 交接班批量：`*/30 * * * * ... python -m gylapi.api.shift_change.task`，`timeout 900`。本地 PyCharm 若用 "Script path" 直接跑 `task.py` 也可以：文件顶部会自动补包上下文，导入行为与 `-m` 一致（其余 cron 入口仍须用 `-m`）。
 - 医生职称同步：`15 0,12,20 * * * ... python -m gylapi.api.shift_change.doctor_title_task`，`timeout 300`；只读 HIS PG + 写 Redis，不依赖业务 MySQL。
@@ -131,9 +131,9 @@
 | `gyl_scs_refresh_duration_seconds` | Histogram | 交接班刷新耗时（秒） |
 | `gyl_scs_dept_failures_total{label}` | Counter | 交接班分科室失败次数 |
 
-指标名保持不变（兼容既有 Grafana 面板）。`dept_failures` 埋在 `task.log_dept_exception()`，**同步/异步模式都会记录**；`refresh_total`/`duration` 只在异步链路产生。埋点通过 `safe_inc()` / `safe_observe()` 旁路调用，任何异常都不会影响业务。新模块接入方式见 `deploy/gyl/README.md`「指标与看板」小节。
+指标名保持不变（兼容既有 Grafana 面板）。`dept_failures` 埋在 `task.log_dept_exception()`，**同步/异步模式都会记录**；`refresh_total`/`duration` 只在异步链路产生。埋点通过 `safe_inc()` / `safe_observe()` 旁路调用，任何异常都不会影响业务。新模块接入方式见 `deploy/README.md`「指标与看板」小节。
 
-**多 worker 聚合**：gunicorn 4 worker + `preload_app=False` 时，prometheus_client 默认 registry 是进程内内存，`/metrics` 只看到命中 worker 约 1/4 的计数。已启用官方 mmap 多进程模式：`gunicorn_conf.py` 在 master 启动期设 `PROMETHEUS_MULTIPROC_DIR` 并清空残留，`worker_exit` 调 `mark_process_dead()`；`health.py` 的 `/metrics` 用 `MultiProcessCollector` 聚合所有 worker 的 mmap 文件。生产在 `deploy/gyl/start_gylapi.sh` 里 export 该目录（写进统一配置不生效）；本地单进程直跑不设该变量，自动回退默认 registry。
+**多 worker 聚合**：gunicorn 4 worker + `preload_app=False` 时，prometheus_client 默认 registry 是进程内内存，`/metrics` 只看到命中 worker 约 1/4 的计数。已启用官方 mmap 多进程模式：`gunicorn_conf.py` 在 master 启动期设 `PROMETHEUS_MULTIPROC_DIR` 并清空残留，`worker_exit` 调 `mark_process_dead()`；`health.py` 的 `/metrics` 用 `MultiProcessCollector` 聚合所有 worker 的 mmap 文件。生产在 `deploy/start_gylapi.sh` 里 export 该目录（写进统一配置不生效）；本地单进程直跑不设该变量，自动回退默认 registry。
 
 ### 3.6 常量与业务映射（`shift_change_config.py`）
 

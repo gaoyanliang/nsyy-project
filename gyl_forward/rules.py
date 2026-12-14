@@ -18,6 +18,7 @@ DISCHARGE_RISK = "DISCHARGE_RISK"
 SHIFT_CHANGE = "SHIFT_CHANGE"
 HOSPITAL_CLASS = "HOSPITAL_CLASS"
 PRE_HOSPITAL_SYSTEM = "PRE_HOSPITAL_SYSTEM"
+SIGNING = "SIGNING"
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,7 @@ def _rule(domain: str, method: str, path: str) -> ForwardRule:
 # app_version：1 条，动态 type/detail
 # discharge_risk：8 条，其中 patient_id 为整数
 # shift_change：17 个路径（vip_list / query_patient_info / sign / refresh_shift_data 仅 POST，其余 POST/GET），共 30 条规则
+# signing：7 条 POST，与老签名服务器签名路由一一对应（含云医签回调 /receive /receiver）
 RULES: tuple[ForwardRule, ...] = (
     # ---------------- app_version（1 条）----------------
     _rule(APP_VERSION, "GET", r"/gyl/app_version/query_app_version/[^/]+/[^/]+"),
@@ -96,6 +98,14 @@ RULES: tuple[ForwardRule, ...] = (
     _rule(PRE_HOSPITAL_SYSTEM, "GET", r"/gyl/phs/create_patient_record"),
     _rule(PRE_HOSPITAL_SYSTEM, "POST", r"/gyl/phs/car_no_list"),
     _rule(PRE_HOSPITAL_SYSTEM, "GET", r"/gyl/phs/car_no_list"),
+    # ---------------- signing（5 条，老签名服务器已下线，全部经 /gyl 同入口转发）----------------
+    _rule(SIGNING, "POST", r"/gyl/signer/opera_sign"),
+    _rule(SIGNING, "POST", r"/gyl/yun_signer/opera_sign"),
+    _rule(SIGNING, "POST", r"/gyl/hand_signer/opera_sign"),
+    _rule(SIGNING, "POST", r"/gyl/signer/store_pdf"),
+    _rule(SIGNING, "POST", r"/gyl/receive"),
+    _rule(SIGNING, "POST", r"/gyl/receiver"),
+    _rule(SIGNING, "POST", r"/gyl/receiver/yunsign/verifySignData"),
 )
 
 # shift_change 已全部迁移；保留空元组以兼容测试与文档自检。
@@ -119,5 +129,5 @@ def to_upstream_path(path: str) -> str:
 def count_by_domain() -> dict[str, int]:
     return {
         domain: sum(1 for rule in RULES if rule.domain == domain)
-        for domain in (APP_VERSION, DISCHARGE_RISK, SHIFT_CHANGE, HOSPITAL_CLASS, PRE_HOSPITAL_SYSTEM)
+        for domain in dict.fromkeys(rule.domain for rule in RULES)
     }

@@ -9,7 +9,7 @@
 - 分科室异常保留"单科室失败不影响其他科室"语义，但 DatabaseError
   用 error 级别单独记录，避免 DB 故障被当成普通业务异常淹没。
 
-crontab 半小时运行一次（见 deploy/scheduled_task/crontab.example）。
+crontab 半小时运行一次（见 deploy/crontab.example）。
 也可在 PyCharm 里用 "Script path" 直接运行本文件：顶部会补齐包上下文，
 导入行为与 `python -m gylapi.api.shift_change.task` 一致。
 """

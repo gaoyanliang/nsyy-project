@@ -25,6 +25,7 @@ from gyl_forward.rules import (
     SHIFT_CHANGE,
     HOSPITAL_CLASS,
     PRE_HOSPITAL_SYSTEM,
+    SIGNING,
     SHIFT_CHANGE_NOT_MIGRATED,
     count_by_domain,
     match_rule,
@@ -62,6 +63,7 @@ def reset_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "GYL_FORWARD_SHIFT_CHANGE",
         "GYL_FORWARD_HOSPITAL_CLASS",
         "GYL_FORWARD_PRE_HOSPITAL_SYSTEM",
+        "GYL_FORWARD_SIGNING",
         "GYL_FORWARD_TARGET",
         "GYL_FORWARD_CONNECT_TIMEOUT",
         "GYL_FORWARD_READ_TIMEOUT",
@@ -130,6 +132,7 @@ def test_whitelist_counts_and_domains() -> None:
         SHIFT_CHANGE: 30,
         HOSPITAL_CLASS: 1,
         PRE_HOSPITAL_SYSTEM: 15,
+        SIGNING: 7,
     }
 
 
@@ -181,6 +184,13 @@ def test_all_migrated_paths_match() -> None:
         ("GET", "/gyl/phs/create_patient_record", PRE_HOSPITAL_SYSTEM),
         ("POST", "/gyl/phs/car_no_list", PRE_HOSPITAL_SYSTEM),
         ("GET", "/gyl/phs/car_no_list", PRE_HOSPITAL_SYSTEM),
+        ("POST", "/gyl/signer/opera_sign", SIGNING),
+        ("POST", "/gyl/yun_signer/opera_sign", SIGNING),
+        ("POST", "/gyl/hand_signer/opera_sign", SIGNING),
+        ("POST", "/gyl/signer/store_pdf", SIGNING),
+        ("POST", "/gyl/receive", SIGNING),
+        ("POST", "/gyl/receiver", SIGNING),
+        ("POST", "/gyl/receiver/yunsign/verifySignData", SIGNING),
     ]
     for method, path, domain in migrated:
         rule = match_rule(method, path)
@@ -466,20 +476,14 @@ def test_trace_master_off_and_domain_off(
     assert all("domain=SHIFT_CHANGE" in m for m in messages)
 
 
-def test_trace_forward_logs_upstream_and_bypassed_endpoint(
+def test_trace_successful_forward_logs_nothing(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """成功转发完全不打路由决策日志（即使 DEBUG 级别也不打）。"""
     enable(monkeypatch, SHIFT_CHANGE)
     caplog.set_level("DEBUG", logger="gyl_forward")
     legacy_app().test_client().post("/gyl/scs/vip_list")
-    records = _trace_records(caplog)
-    assert len(records) == 1
-    msg = records[0].getMessage()
-    assert "event=forward" in msg
-    assert "upstream=/scs/vip_list" in msg
-    assert "domain=SHIFT_CHANGE" in msg
-    assert "endpoint_bypassed=legacy_vip" in msg
-    assert "request_id=" in msg
+    assert _trace_records(caplog) == []
 
 
 def test_trace_fallback_logs_reason(
@@ -522,10 +526,12 @@ def test_trace_env_promotes_to_info(
     monkeypatch.setenv("GYL_FORWARD_TRACE", "true")
     # 只捕获 INFO 及以上：模拟生产 INFO 级别
     caplog.set_level("INFO", logger="gyl_forward")
-    legacy_app().test_client().post("/gyl/scs/vip_list")
+    # 用白名单外路径触发（成功转发已静默，不再产生决策日志）
+    legacy_app().test_client().post("/gyl/scs/legacy_only")
     records = _trace_records(caplog)
     assert len(records) == 1
     assert records[0].levelname == "INFO"
+    assert "event=legacy_not_in_whitelist" in records[0].getMessage()
 
 
 def test_trace_skips_static_and_socketio(

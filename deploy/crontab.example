@@ -1,6 +1,6 @@
 # ============================================================
 # GYL 定时任务 —— 普通用户 crontab（无需 sudo）
-# 安装：crontab deploy/scheduled_task/crontab.example
+# 安装：crontab deploy/crontab.example
 #   或：crontab -e 后把下面对应行粘贴进去（不要加 -u，那需要 root）
 #
 # 独立进程，不进 gunicorn worker；timeout 补上超时控制；
@@ -44,7 +44,15 @@
 
 # ---- 在线服务开机自启（用户级，无需 sudo）----
 # 服务器重启后由 crontab 拉起 gylapi；老 Flask（含 gyl_forward）仍由
-# reboot_auto_start.sh 启动，两者互不影响。手动启停用 deploy/gyl/start_gylapi.sh
+# reboot_auto_start.sh 启动，两者互不影响。手动启停用 deploy/start_gylapi.sh
 # 与 stop_gylapi.sh；@reboot 行只在开机时执行一次，进程挂了不会自动拉起。
 # 用 bash 调用，不依赖脚本执行位（新拷入的脚本常缺 x 位）
-# @reboot cd /home/gyl/ns_service && bash deploy/gyl/start_gylapi.sh >> /home/gyl/ns_service/logs/gylapi-cron.log 2>&1
+# @reboot cd /home/gyl/ns_service && bash deploy/start_gylapi.sh >> /home/gyl/ns_service/logs/gylapi-cron.log 2>&1
+
+# ---- 日志轮转：每天 00:05（用户级 logrotate，无需 sudo）----
+# gylapi-stdout.log（含 gunicorn 自身日志）/ scheduled_task.log 由 shell 重定向写入，
+# 进程持有 fd，用 copytruncate 轮转，无需重启服务。
+# gylapi.log 由 gylapi 自己按 50MB 轮转，不在此列。
+# -s 指定 state 文件放项目内（普通用户可写），不碰 /var/lib/logrotate。
+# 若系统 logrotate 不在 /usr/sbin，用 command -v logrotate 确认后替换路径。
+5 0 * * * cd /home/gyl/ns_service && /usr/sbin/logrotate -s logs/logrotate.state deploy/logrotate.conf >> logs/logrotate.log 2>&1

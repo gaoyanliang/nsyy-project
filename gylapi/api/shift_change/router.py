@@ -49,6 +49,11 @@ def _sign_service_reason(exc: Exception) -> str:
     inner = exc.args[1] if len(exc.args) > 1 else None
     if not isinstance(inner, Exception):
         return ""
+    # 新内联签名服务把业务原因放在异常 .reason 上（结构化、不含隐私）；
+    # 老 HTTP 服务的文案尾部是 dict repr，保留解析以兼容在途版本。
+    structured = getattr(inner, "reason", "")
+    if isinstance(structured, str) and structured.strip():
+        return structured.strip()
     text = str(inner)
     # SignError 文案尾部是签名服务响应的 dict repr；找不到就说明是连接/配置
     # 类错误（没有业务原因可透出），保持通用文案。
@@ -88,6 +93,8 @@ def _public_error(exc: Exception) -> str:
         return "患者信息未完善，请完善患者信息后再进行签名"
     if "签名服务器异常" in detail:
         reason = _sign_service_reason(exc)
+        if reason and '用户暂未登录' in reason:
+            reason = reason.replace('用户暂未登录', '用户暂未登录, 请在云医签中重新登录')
         if reason:
             return f"签名服务器异常：{reason}"
         return "签名服务器异常，请联系管理员"

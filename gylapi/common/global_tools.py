@@ -380,7 +380,15 @@ def call_tijian_query(sql: str) -> list[dict[str, Any]]:
 
 
 class SignError(RuntimeError):
-    """签名工具未启用、未配置或调用失败。"""
+    """签名工具未启用、未配置或调用失败。
+
+    ``reason`` 可选地携带签名服务返回的纯业务文案（不含 user_id/姓名），
+    供交接班前端透出；默认空，其他调用方无需感知。
+    """
+
+    def __init__(self, message: str, reason: str = "") -> None:
+        super().__init__(message)
+        self.reason = reason
 
 
 def _sign_require_enabled() -> Any:
@@ -413,8 +421,27 @@ def encrypt_data(data: str, url_encode: bool = False) -> str:
         raise SignError("签名失败（详情见服务端日志）") from exc
 
 
+# 签名上传重试：内网图片服务在虚拟网卡环境下会偶发 ARP 抖动，
+# 内核 connect 直接返回 EHOSTUNREACH（No route to host）。这类瞬时网络错误
+# 用 urllib3 Retry 对连接层重试 3 次 + 指数退避，通常下一次就能恢复。
+# 业务错误（code != 20000）是确定性失败，不重试；只在连接/读取层重试。
+_SIGN_UPLOAD_RETRY = Retry(
+    total=3,
+    connect=3,
+    read=3,
+    status=0,
+    backoff_factor=0.5,
+    allowed_methods=frozenset({"POST"}),
+)
+_SIGN_UPLOAD_CONNECT_TIMEOUT = 5
+_SIGN_UPLOAD_READ_TIMEOUT = 30
+
+
 def upload_sign_file(base64_str: str, is_pdf: bool = False) -> str:
-    """上传签名 PDF/图片到本地服务，返回 download_path。"""
+    """上传签名 PDF/图片到本地服务，返回 download_path。
+
+    连接层瞬时故障（如 EHOSTUNREACH）自动重试；业务码错误与配置错误不重试。
+    """
     settings = _sign_require_enabled()
     if not settings.sign_upload_url:
         raise SignError("未配置签名上传地址（GYL_SIGN_UPLOAD_URL）")
@@ -422,16 +449,33 @@ def upload_sign_file(base64_str: str, is_pdf: bool = False) -> str:
     if is_pdf:
         param["fext"] = "pdf"
     try:
-        response = requests.post(settings.sign_upload_url, timeout=10, json=param)
-        data = json.loads(response.text)
+        session = requests.Session()
+        adapter = HTTPAdapter(max_retries=_SIGN_UPLOAD_RETRY)
+        session.mount("http://", adapter)
+        session.mount("https://", adapter)
+        response = session.post(
+            settings.sign_upload_url,
+            timeout=(_SIGN_UPLOAD_CONNECT_TIMEOUT, _SIGN_UPLOAD_READ_TIMEOUT),
+            json=param,
+        )
+        data = response.json()
         if int(data.get("code")) != 20000:
-            raise SignError(f"签名上传失败: code={data.get('code')}")
+            raise SignError(f"签名上传OA服务器失败（OA b64pic_process 接口）: code={data.get('code')}, {data}")
         return data["download_path"]
     except SignError:
         raise
     except Exception as exc:  # noqa: BLE001
-        logger.error("server.upload_sign_file 签名上传失败: %s", type(exc).__name__)
-        raise SignError("签名上传失败（详情见服务端日志）") from exc
+        # compact JSON 不输出 message、event 靠行首 token 提取；用结构化字段
+        # 才能让根因（No route to host 等）真正落进日志，而非打成 event=log。
+        logger.error(
+            "sign_upload_failed",
+            extra={
+                "event": "sign_upload_failed",
+                "reason": str(exc),
+                "error_type": type(exc).__name__,
+            },
+        )
+        raise SignError(f"签名上传失败: {type(exc).__name__}: {exc}") from exc
 
 
 def fetch_yun_sign_img(user_id: str) -> str:
@@ -467,23 +511,52 @@ def fetch_yun_sign_img(user_id: str) -> str:
         raise SignError("获取云签图片失败（详情见服务端日志）") from exc
 
 
+# 签名服务重试：对齐老系统的 3 次尝试 + 指数退避。
+# 老系统末次失败会 sleep 4s 再 return {} 伪装成功；新架构不伪装失败，
+# 末次直接抛 SignError，因此只保留前两次退避（1s/2s），省掉无意义的末次空等。
+# 元组不可变，多 worker 下共享安全。
+_SIGN_RETRY_BACKOFF = (1.0, 2.0)
+
+
+class _SignBizFailure(Exception):
+    """签名服务返回业务码失败：末次失败时业务原因需要透出给前端。"""
+
+
 def call_yangcheng_sign_serve(param: dict, ts_sign: bool = False) -> Any:
-    """调用签名服务执行签名；失败抛 SignError（不返回 {} 伪装成功）。"""
-    settings = _sign_require_enabled()
-    url = settings.sign_ts_serve_url if ts_sign else settings.sign_serve_url
-    if not url:
-        raise SignError("未配置签名服务地址（GYL_SIGN_SERVE_URL / SIGN_TS_SERVE_URL）")
-    try:
-        response = requests.post(url, timeout=10, json=param)
-        data = json.loads(response.text)
-        if int(data.get("code")) != 20000:
-            raise SignError(f"签名服务返回错误: code={data.get('code')}, {data}")
-        return data.get("data")
-    except SignError:
-        raise
-    except Exception as exc:  # noqa: BLE001
-        logger.error("server.call_yangcheng_sign_serve 签名服务调用失败: %s", type(exc).__name__)
-        raise SignError("签名服务调用失败（详情见服务端日志）") from exc
+    """执行签名；失败重试 3 次，仍失败抛 SignError（不返回 {} 伪装成功）。
+
+    192.168.3.45 独立签名服务已下线，本函数直接调用内联的 signing service，
+    不再走 HTTP 自环；保留重试与错误透出语义，调用方无感知。
+    """
+    _sign_require_enabled()  # 统一开关校验：GYL_SIGN_ENABLED=false 时明确失败
+
+    from ..api.signing import service as signing_service
+    from ..api.signing.errors import SigningError
+
+    attempts = len(_SIGN_RETRY_BACKOFF) + 1  # 3 次尝试：首调 + 2 次重试
+    for attempt in range(attempts):
+        try:
+            if ts_sign:
+                return signing_service.ts_sign_gene(param)
+            return signing_service.sign_push(param)
+        except SigningError as exc:
+            # 业务原因（如 20002 用户暂未登录）需要透出给前端。
+            if attempt < len(_SIGN_RETRY_BACKOFF):
+                delay = _SIGN_RETRY_BACKOFF[attempt]
+                time.sleep(delay)
+                continue
+            logger.error("server.call_yangcheng_sign_serve 签名失败: %s", type(exc).__name__)
+            # 保留内层 SigningError 的完整文案（含 code + data），供 router 透出业务原因。
+            reason = getattr(exc, "reason", "")
+            err = SignError(f"签名服务调用失败: {exc}")
+            err.reason = reason
+            raise err from exc
+        except Exception as exc:  # noqa: BLE001 - 配置/缓存等确定性错误不重试
+            logger.error("server.call_yangcheng_sign_serve 签名服务调用失败: %s", type(exc).__name__)
+            raise SignError("签名服务调用失败（详情见服务端日志）") from exc
+
+    # 理论不可达（循环内已 return/raise），仅为静态检查兜底。
+    raise SignError("签名服务调用失败（详情见服务端日志）")
 
 
 # ============================================================

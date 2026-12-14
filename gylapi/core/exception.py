@@ -27,7 +27,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .context import get_request_id
-from .logging import get_logger
+from .logging import get_logger, is_ignored_probe_path
 
 error_logger = get_logger("gylapi.error")
 
@@ -128,17 +128,20 @@ async def http_exception_handler(
         if isinstance(detail, str) and 0 < len(detail) <= 500
         else message_for_status(status)
     )
-    error_logger.info(
-        "http_error",
-        extra={
-            "event": "http_error",
-            "status": status,
-            "code": code,
-            "method": request.method,
-            "path": request.url.path,
-            "detail": detail if isinstance(detail, str) else "",
-        },
-    )
+    # 浏览器/DevTools 自动探测（com.chrome.devtools.json、*.css.map 等）必然 404，
+    # 不记 http_error；响应与指标不受影响。
+    if not is_ignored_probe_path(request.url.path):
+        error_logger.info(
+            "http_error",
+            extra={
+                "event": "http_error",
+                "status": status,
+                "code": code,
+                "method": request.method,
+                "path": request.url.path,
+                "detail": detail if isinstance(detail, str) else "",
+            },
+        )
     return error_response(status, code, message, headers=exc.headers)
 
 

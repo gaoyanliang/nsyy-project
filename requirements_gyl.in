@@ -49,6 +49,7 @@ tzlocal>=5,<6
 
 # 安全 / 推送 / 外部服务
 cryptography>=42,<51
+zeep>=4.2,<5            # 内联签名服务的 SOAP 调用（原 192.168.3.45:8087）
 PyJWT>=2.8,<3
 bcrypt>=5,<6
 paramiko>=5,<6

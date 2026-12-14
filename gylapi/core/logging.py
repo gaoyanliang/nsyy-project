@@ -3,17 +3,21 @@
 设计要点：
 - 统一 JSON 行格式，字段可被 ELK / Loki / 腾讯云 CLS 直接索引。
 - request_id 从 contextvars 自动注入，业务侧无需手工传参。
-- 多 worker / 多进程下文件轮转安全；同时写 stdout 供 systemd journald 采集。
+- 多 worker / 多进程下文件轮转安全；业务日志只写 gylapi.log，**不再写 stdout**，
+  让 gylapi-stdout.log 只承载进程级输出（启动/崩溃/traceback），两个文件不重复。
+  需要 stdout 的场景（容器/本地调试）用 GYL_LOG_STDOUT=on 显式打开。
 - extra 中的敏感字段自动脱敏，禁止把明文口令写入日志。
 
 环境变量：
     GYL_LOG_LEVEL          日志级别，默认 INFO
     GYL_LOG_DIR            日志文件目录，默认 /var/log/gylapi（本地开发可改）
     GYL_LOG_FILE           日志文件名，默认 gylapi.log
-    GYL_LOG_MAX_BYTES      单文件轮转阈值，默认 104857600 (100MB)
+    GYL_LOG_MAX_BYTES      单文件轮转阈值，默认 52428800 (50MB)
     GYL_LOG_BACKUPS        保留轮转文件数，默认 10
     GYL_LOG_CONSOLE_FORMAT 控制台格式 text/json，默认 text（人眼可读）
     GYL_LOG_FILE_FORMAT    文件格式 json/text，默认 json（机器可索引）
+    GYL_LOG_STDOUT         是否把业务日志也写 stdout：off(默认)/on；默认关闭以与
+                           gylapi-stdout.log 职责分离，开启则两份文件重复
     GYL_LOG_COMPACT        JSON 精简：on(默认) 省去 logger/service/host/message 等固定字段；
                            WARNING+ 仍保留 module/func/line 便于排障。off 恢复全字段
     GYL_LOG_ACCESS_BODY    访问日志是否打印入参：on(默认)/off（middleware 读取）
@@ -170,10 +174,11 @@ class LogConfig:
     level: str = "INFO"
     log_dir: str = "/var/log/gylapi"
     log_file: str = "gylapi.log"
-    max_bytes: int = 100 * 1024 * 1024
+    max_bytes: int = 50 * 1024 * 1024
     backups: int = 10
     console_format: str = "text"
     file_format: str = "json"
+    stdout: bool = False
     compact: bool = True
     service_name: str = "gylapi"
     env: str = "unknown"
@@ -188,8 +193,9 @@ class LogConfig:
             level=os.getenv("GYL_LOG_LEVEL", "INFO").upper(),
             log_dir=os.getenv("GYL_LOG_DIR", "/var/log/gylapi"),
             log_file=os.getenv("GYL_LOG_FILE", "gylapi.log"),
-            max_bytes=int(os.getenv("GYL_LOG_MAX_BYTES", str(100 * 1024 * 1024))),
+            max_bytes=int(os.getenv("GYL_LOG_MAX_BYTES", str(50 * 1024 * 1024))),
             backups=int(os.getenv("GYL_LOG_BACKUPS", "10")),
+            stdout=_enabled_flag(os.getenv("GYL_LOG_STDOUT"), False),
             console_format=_normalize_format(
                 os.getenv("GYL_LOG_CONSOLE_FORMAT"), legacy_format or "text"
             ),
@@ -348,9 +354,13 @@ def configure_logging(config: LogConfig | None = None) -> LogConfig:
         else _build_formatter(config.file_format, config, hostname)
     )
 
-    stdout_handler = logging.StreamHandler(sys.stdout)
-    stdout_handler.setFormatter(console_formatter)
-    root.addHandler(stdout_handler)
+    # 默认不挂 stdout：业务日志只进 gylapi.log，gylapi-stdout.log 专用于
+    # gunicorn 启动/崩溃、未捕获 traceback 等进程级输出，两文件不重复。
+    # 只有显式 GYL_LOG_STDOUT=on 时才同时写 stdout（容器/本地调试场景）。
+    if config.stdout:
+        stdout_handler = logging.StreamHandler(sys.stdout)
+        stdout_handler.setFormatter(console_formatter)
+        root.addHandler(stdout_handler)
 
     log_path = Path(config.log_dir) / config.log_file
     try:
@@ -374,7 +384,12 @@ def configure_logging(config: LogConfig | None = None) -> LogConfig:
         file_handler.setFormatter(file_formatter)
         root.addHandler(file_handler)
     except OSError as exc:
-        # 日志目录不可写不能阻断服务启动，但必须留下可见告警。
+        # 文件日志不可用时不能让服务静默失去日志：兜底挂 stderr，
+        # 保证告警至少在 gylapi-stdout.log 里可见（不阻断启动）。
+        if not config.stdout:
+            fallback = logging.StreamHandler(sys.stderr)
+            fallback.setFormatter(console_formatter)
+            root.addHandler(fallback)
         root.warning("gyl_log_file_unavailable path=%s error=%s", log_path, exc)
 
     # 降低第三方库噪声，避免访问日志淹没业务日志。
@@ -388,3 +403,19 @@ def configure_logging(config: LogConfig | None = None) -> LogConfig:
 
 def get_logger(name: str) -> logging.Logger:
     return logging.getLogger(name)
+
+
+# 浏览器 / DevTools 自动发出的调试探测请求，与业务无关且必然 404。
+# - Chrome 打开 DevTools 时探测 com.chrome.devtools.json 集成配置
+# - DevTools 的 Sources 面板会尝试拉取 CSS / JS source map（*.map）
+# 这类请求只污染 failure 日志，统一在日志入口过滤；状态码与指标统计照常。
+_IGNORED_PROBE_PATHS = frozenset(
+    {"/.well-known/appspecific/com.chrome.devtools.json"}
+)
+
+
+def is_ignored_probe_path(path: str) -> bool:
+    """是否浏览器/DevTools 自动探测路径（这类 404 不记访问日志与 http_error）。"""
+    if not path:
+        return False
+    return path in _IGNORED_PROBE_PATHS or path.endswith(".map")

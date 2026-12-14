@@ -42,5 +42,14 @@ def include_domains(app: FastAPI) -> None:
 
     if domain_enabled("REHAB"):
         from .rehab.router import router as rehab_router
+        from .rehab.forms.router import router as forms_router
 
         app.include_router(rehab_router)
+        # 电子文书与排班共用开关；单独注册避免嵌套路由在 FastAPI 下不参与匹配。
+        app.include_router(forms_router)
+
+    # 内联签名服务：替代已下线的 192.168.3.45:8087，供其他模块/外部调用方
+    # 走 HTTP；交接班内部走 service 直调，不经过路由。始终注册，无迁移开关。
+    from .signing.router import router as signing_router
+
+    app.include_router(signing_router)

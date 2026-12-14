@@ -2,9 +2,7 @@
 
 从老 Flask `main.py` 渐进迁移到 FastAPI `gylapi` 的上线操作清单。**按顺序执行，每步打勾再进入下一步。**
 
-详细的方案说明见：
-- 在线服务启停 / 配置 / 指标看板：[`deploy/gyl/README.md`](../deploy/gyl/README.md)
-- 定时任务切换：[`deploy/scheduled_task/README.md`](../deploy/scheduled_task/README.md)
+详细的方案说明见 [`deploy/README.md`](../deploy/README.md)（在线服务启停、定时任务切换、配置与指标看板统一在此）。
 
 > 边界：`main_mz.py`（门诊，6094）完全独立，**整个上线过程不要碰它**。`questionnaire` / `group` / `file_system` / `eye_util` 尚未迁移，不在本次范围。
 
@@ -22,7 +20,20 @@
 
 | 域 | 路由 | 开关 | 备注 |
 |---|---|---|---|
-| `rehab`（康复排班） | 16 | `GYL_FEATURE_REHAB` | 新业务，老 Flask 无对应实现，不配 `GYL_FORWARD_*`；默认关闭 |
+| `rehab`（康复排班 + 电子文书） | 27 | `GYL_FEATURE_REHAB` | 新业务，老 Flask 无对应实现，不配 `GYL_FORWARD_*`；默认关闭 |
+| `signing`（内联签名服务） | 5 | 无（始终注册） | 替代已下线的 192.168.3.45:8087；交接班走 service 直调，HTTP 路由供其他模块调用 |
+
+`rehab` 电子文书为同源新页面 `/rehab-forms-board`（排班页「电子文书」入口），支持 docx 导入草稿、拖拽编辑模板、发布版本与在线填单；建表脚本 `gylapi/api/rehab/forms/sql/rehab_forms_schema.sql`，使用说明见 `gylapi/api/rehab/README.md` 第七节。
+
+`signing` 迁移要点：
+- 从签名服务器源码（`main_yc.py` + `sign.py`）迁移全部签名能力：时间戳签发/验证/解析、签名/验签、云签推送/二维码/签名图片/用户信息、手写签名 6 操作、签章 PDF 保存、云签回调验签。**不迁** `/updater`（客户端升级包分发）与 `/receive`、`/receiver`（PDF 纯接收）。
+- 路径与响应契约对齐老服务：`/signer/opera_sign`、`/yun_signer/opera_sign`、`/hand_signer/opera_sign`、`/signer/store_pdf`、`/receiver/yunsign/verifySignData`；HTTP 恒 200，`code=20000` 成功、失败按老契约 `data`/`res`（仅 20003 用 `res`）。
+- 所有地址/凭据/回调外置到 `GYL_SIGNING_*`，源码不含私钥；私钥沿用 `GYL_SIGN_PRIVATE_KEY`。
+- 相比老实现修复：外部 HTTP 全部带超时、SSL 校验可配（默认校验，内网自签环境配 `GYL_SIGNING_VERIFY_SSL=false`）、zeep client 按 WSDL 缓存、`flask_cache` 改 Redis（多 worker 共享）、失败抛错不再用返回类型判成败。老实现里的 PDF 服务端签章（`seal_sign`）是空函数、且依赖厂商公网测试地址 `47.100.199.230`，未实际使用，迁移时一并去除。
+- 对外调用方需把签名地址从 `192.168.3.45:8087` 改指 gylapi 服务地址；**注意 `code=20002 用户暂未登录` 是云医签后端（192.168.3.181）的登录态问题，内联不会消除它**，需业务侧重登云签 APP。
+- **旧服务器已彻底下线**：老 `main_yc.py` 只有 `CONFIG['seal']['return_url']` 一个显式回调地址（`http://192.168.3.45:8087/receive`），其余回调路径由 `sign.py` 硬编码开发地址。新实现收敛为**一个回调配置** `GYL_SIGNING_RECEIVE_URL=__GYL_BASE_URL__/gyl/receive`，云签推送/二维码/手写签章都把 `url` 指向它；`/receive` 按负载自动分流 PDF 落盘或验签。已删除无用的 `GYL_SIGN_SERVE_URL` / `GYL_SIGN_TS_SERVE_URL` / `GYL_SIGNING_RECALL_URL` / `GYL_SIGNING_QRCODE_RECALL_URL`。`gyl_forward` 白名单仍放行 7 条签名路由（含 `/receive`、`/receiver`、`/receiver/yunsign/verifySignData`）并配 `GYL_FORWARD_SIGNING=true`，保留老路径兼容。**上线前必须把两份配置里的 `__GYL_BASE_URL__` 替换为云医签后端可访问的对外入口完整前缀（含 scheme/host/port，末尾不带 `/`）**；替换前调用会因 `require` 校验直接失败，不会误发到无效地址。
+- 依赖新增 `zeep`（`requirements_gyl.in/lock` 已含）。
+- 医生签名直连自测：改 `gylapi/api/signing/verify_doctor_sign.py` 顶部的 `DOCTOR_*` / `SHIFT_*` 常量，执行 `GYL_CONFIG_FILE=config/gyl.env.local python -m gylapi.api.signing.verify_doctor_sign`（也可直接 `python gylapi/api/signing/verify_doctor_sign.py`）。脚本依次做云签推送、时间戳签发、本地验签（返回证书时），不写业务库；配置仍含 `__GYL_BASE_URL__` 时会直接拒绝运行。
 
 `rehab` 启用前需先执行 `gylapi/api/rehab/sql/rehab_schema.sql` 建表，导入人员名单（含入职日期与年假天数），再运行历史回填。回填默认只演练，CLI 加 `--write` 或 API 传 `confirm=true` 才写库；按日期区间重建幂等，人工维护行保留。调休（次日起一个自然月、跨年清零）与年假（默认 5 天/人/年、可按人配置）的完整规则及验收数据见 [`gylapi/api/rehab/README.md`](api/rehab/README.md)。
 
@@ -48,7 +59,7 @@
 | 健康检查探活 | `6099` | `healthcheck.sh` 默认值 |
 
 - [ ] 确认线上三处端口一致（gunicorn 监听、转发目标、探活）。`main.py:183` 直跑分支的 `port=8083` 是本地默认值，线上走 gunicorn 不受它影响。
-- [ ] 若临时用其他端口探活，用 `GYL_PORT=<端口> ./deploy/gyl/healthcheck.sh` 覆盖。
+- [ ] 若临时用其他端口探活，用 `GYL_PORT=<端口> ./deploy/healthcheck.sh` 覆盖。
 
 ---
 
@@ -69,7 +80,7 @@
   ```
 - [ ] 脚本有执行位（拷贝后常丢失，报 `Permission denied` 就补一次）：
   ```bash
-  chmod +x /home/gyl/ns_service/deploy/gyl/*.sh
+  chmod +x /home/gyl/ns_service/deploy/*.sh
   ```
 
 ## 步骤 2：配置
@@ -97,20 +108,20 @@
 
 ```bash
 cd /home/gyl/ns_service
-./deploy/gyl/stop_gylapi.sh
-./deploy/gyl/start_gylapi.sh
-./deploy/gyl/healthcheck.sh
+./deploy/stop_gylapi.sh
+./deploy/start_gylapi.sh
+./deploy/healthcheck.sh
 ```
 
 - [ ] 启动后 `healthcheck.sh` 返回 `gylapi healthy`（liveness + readiness 都 200）
 - [ ] 重复执行 `start_gylapi.sh` 不会重复拉起（PID 幂等）
-- [ ] 查看启动日志无异常：`tail -n 100 logs/gunicorn.log`（gunicorn/uvicorn 自身日志）
+- [ ] 查看启动日志无异常：`tail -n 100 logs/gylapi-stdout.log`（gunicorn/uvicorn 自身日志，启动时一条 `env=... bind=... workers=...`）
 - [ ] 查看业务日志：`tail -n 100 logs/gylapi.log`（JSON，已精简冗余字段）
 - [ ] 确认未影响 `main_mz.py:6094` 和老 Flask `8080/6092`
 
 日志说明（2026-12-09 优化）：
 - stdout 与文件统一 JSON（`GYL_LOG_CONSOLE_FORMAT=json` / `GYL_LOG_FILE_FORMAT=json`）；本地 `local` 保持 `text` 便于人眼排查。
-- gunicorn/uvicorn 启动日志单独写 `logs/gunicorn.log`，不再与业务日志混在一起；uvicorn.access 已关闭。**启动时会打一条 `gylapi startup env=... bind=... workers=...`，env 只在这里看，业务日志不再逐行带 env。**
+- gunicorn/uvicorn 自身日志（`errorlog="-"` 走 stderr）由 `start_gylapi.sh` 的 `2>&1` 收进 `logs/gylapi-stdout.log`，与业务日志 `gylapi.log` 分离；uvicorn.access 已关闭。**启动时会打一条 `gylapi startup env=... bind=... workers=...`，env 只在这里看，业务日志不再逐行带 env。**
 - **成功请求完全不打访问日志**（gylapi 与 gyl_forward 两侧都不打）；只在 HTTP >=400、业务 `code=50000`、未捕获异常时打一条 WARNING 级 `http_access_failed`，附 `method`/`path`/`status`/`duration_ms`/`params`/`business_code`。流量量、耗时仍由 `gylapi_http_requests_total` / `gylapi_http_request_duration_seconds` 全量统计，不受影响。需要核对成功请求的转发走向时开 `GYL_FORWARD_TRACE=true` 看 `route_decision`。
 - JSON 固定字段只留 `ts`/`level`/`event`：`ts` 为本地时间 `YYYY-MM-DD HH:MM:SS`（原先是 UTC ISO，比北京时间差 8 小时）；`request_id`/`env`/`pid`/`client_ip`/`user_agent` 不再逐行打印（request_id 仍在响应头 `X-Request-Id`）。
 - `GYL_LOG_COMPACT=on`（默认）：省去 `logger`/`service`/`host`/`message` 等固定字段；`WARNING+` 仍保留 `module`/`func`/`line` 便于定位。设 `off` 可恢复全字段。
@@ -137,7 +148,7 @@ cd /home/gyl/ns_service
   # */30 * * * * cd /home/gyl/312 && python3 ... auto_sync.py ...
   ```
 - [ ] **医生职称同步**：老实现是老 Flask 进程内的 APScheduler（`gylmodules/gylschedule_task.py:321` 的 `add_job(fetch_doctor_title, ...)`），不是 crontab。启用新 cron 前必须注释该行**并重启老 Flask 服务**
-- [ ] 安装新 crontab（普通用户，不加 `-u`）：`crontab deploy/scheduled_task/crontab.example` 或 `crontab -e`，用 `crontab -l` 确认
+- [ ] 安装新 crontab（普通用户，不加 `-u`）：`crontab deploy/crontab.example` 或 `crontab -e`，用 `crontab -l` 确认
 - [ ] 手动跑一次三个入口，退出码均为 0：
   ```bash
   cd /home/gyl/ns_service

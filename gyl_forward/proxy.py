@@ -41,11 +41,11 @@ def _log_value(value: object) -> str:
 def route_trace(event: str, **fields: object) -> None:
     """路由决策日志：默认 DEBUG；GYL_FORWARD_TRACE=true 时提升到 INFO。
 
-    每次请求进入转发钩子都会打一条，明确回答"这个请求到底走了哪条路由"：
+    仅在"不走新服务"或"转发失败"时打，成功转发静默：
     - event=legacy_not_in_whitelist / legacy_master_off / legacy_domain_off /
-      forward / fallback_to_legacy / gateway_error
+      fallback_to_legacy / gateway_error
     - request_id 固定排在 event 之后，便于用同一 ID 串联新旧服务日志。
-    - endpoint 为 Flask 实际匹配的视图函数；upstream 为转发目标路径。
+    - endpoint 为 Flask 实际匹配的视图函数。
     不打印 body / Cookie / Authorization，避免敏感信息入日志。
     """
     level = logging.INFO if config.trace_enabled() else logging.DEBUG
@@ -380,16 +380,8 @@ def maybe_forward() -> Response | None:
         )
         return None
 
-    upstream_path = to_upstream_path(req.path)
-    route_trace(
-        "forward",
-        method=req.method,
-        path=req.path,
-        upstream=upstream_path,
-        domain=rule.domain,
-        endpoint_bypassed=endpoint,
-        request_id=request_id,
-    )
+    # 成功转发不打决策日志：由 error/fallback 分支和 gylapi 侧指标承载可观测性，
+    # 避免正常流量淹没问题。需要核对流量走向时可临时在调用点加 debug，默认静默。
     # cache=True：即便随后回退，老视图仍可读取 get_data()/form/files。
     body = req.get_data(cache=True)
     result = call_upstream(

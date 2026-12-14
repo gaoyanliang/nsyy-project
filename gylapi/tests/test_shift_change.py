@@ -489,6 +489,91 @@ def test_public_error_exposes_sign_reason_but_hides_identity() -> None:
     assert msg == "签名服务器异常，请联系管理员"
 
 
+def test_update_shift_data_archive_check_uses_full_shift_classes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """归档检查必须用完整 '类型-班次' 字符串，不能传前端的裸班次 int。
+
+    前端传 shift_classes=int 1/2/3，库里 scs_shift_info.shift_classes 存 '1-1' 这种格式。
+    若参数化传裸 int，MySQL 会把 varchar '1-x' 隐式转成数字 1，误命中其他班次归档记录，
+    导致"未归档却报已归档无法编辑"。此用例锁住修复，防止回归。
+    """
+    from gylapi.api.shift_change import server as scs_server
+
+    class _ArchiveDb(_SignDb):
+        def __init__(self, archived_hit: bool = False):
+            super().__init__()
+            self.archived_hit = archived_hit
+
+        def query_one(self, sql, args=None, **kwargs):
+            self.calls.append(("query_one", sql, args))
+            if "archived = 1" in sql and self.archived_hit:
+                return {"shift_classes": "1-1"}
+            return None
+
+    payload = {
+        "id": 1,  # 走 UPDATE 分支，避免 INSERT 分支对 patient_info 的强依赖
+        "shift_type": 1,
+        "shift_classes": 1,  # int，前端实际形态
+        "patient_dept_id": 100,
+        "shift_date": "2026-12-10",
+        "zhenduan": "测试",
+    }
+
+    # 未命中：正常写入，且归档检查参数是完整字符串 "1-1" 而非 int 1
+    db = _ArchiveDb(archived_hit=False)
+    monkeypatch.setattr(scs_server, "db", db)
+    scs_server.update_shift_change_data(payload)
+    archive_calls = [c for c in db.calls if c[0] == "query_one" and "archived = 1" in c[1]]
+    assert len(archive_calls) == 1
+    assert archive_calls[0][2] == ("2026-12-10", 100, "1-1")
+    assert [c for c in db.calls if c[0] == "execute"]  # 确实写入了
+
+    # 命中归档记录：拒绝写入，且没有 execute
+    db2 = _ArchiveDb(archived_hit=True)
+    monkeypatch.setattr(scs_server, "db", db2)
+    with pytest.raises(Exception, match="该班次已归档无法在修改或新增数据"):
+        scs_server.update_shift_change_data(payload)
+    assert not [c for c in db2.calls if c[0] == "execute"]
+
+
+def test_count_and_bed_archive_check_use_full_shift_classes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """人数/床位两类归档检查同样必须用完整 '类型-班次' 字符串，口径与患者数据一致。
+
+    update_patient_count 用 "{shift_type}-{shift_classes}"，update_shift_change_bed_data
+    固定护士班次用 "2-{shift_classes}"。锁住参数形态，防止改回裸 int 触发 MySQL 隐式转换误判。
+    """
+    from gylapi.api.shift_change import server as scs_server
+
+    def _archive_args(db_obj):
+        return [c[2] for c in db_obj.calls if c[0] == "query_one" and "archived = 1" in c[1]]
+
+    # 人数：shift_type=1、裸班次 int 2 → 完整字符串 "1-2"
+    db_count = _SignDb()
+    monkeypatch.setattr(scs_server, "db", db_count)
+    scs_server.update_patient_count({
+        "shift_type": 1,
+        "shift_classes": 2,
+        "dept_id": 100,
+        "shift_date": "2026-12-10",
+        "patient_type": "",
+        "dept_name": "心内科",
+        "count": 5,
+    })
+    assert _archive_args(db_count) == [("2026-12-10", 100, "1-2")]
+
+    # 床位：固定护士 shift_type=2、裸班次 int 3 → 完整字符串 "2-3"
+    db_bed = _SignDb()
+    monkeypatch.setattr(scs_server, "db", db_bed)
+    scs_server.update_shift_change_bed_data({
+        "shift_classes": 3,
+        "patient_ward_id": 200,
+        "shift_date": "2026-12-10",
+        "patient_type": "",
+        "patient_ward": "病区",
+        "patient_info": "[]",
+    })
+    assert _archive_args(db_bed) == [("2026-12-10", 200, "2-3")]
+
+
 def test_scs_route_methods_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
     """SHIFT_CHANGE 开启时锁定 18 条 scs 路由的方法，防止意外增删/改方法。"""
     app = _app_with_scs(monkeypatch)
@@ -676,7 +761,7 @@ def test_doctor_title_cron_registered_in_crontab() -> None:
     """防止迁移时再次漏掉医生职称定时入口。"""
     from pathlib import Path
 
-    crontab = Path(__file__).resolve().parents[2] / "deploy" / "scheduled_task" / "crontab.example"
+    crontab = Path(__file__).resolve().parents[2] / "deploy" / "crontab.example"
     text = crontab.read_text(encoding="utf-8")
 
     assert "15 0,12,20 * * *" in text
