@@ -20,7 +20,7 @@ from .core.context import (
     set_request_id,
 )
 from .core.exception import ErrorCode, build_error_payload
-from .core.logging import get_logger
+from .core.logging import get_logger, is_ignored_probe_path
 from .core.metrics import get_counter, get_histogram, is_available
 
 # HTTP 层指标沿用历史名 gylapi_http_*（Grafana / 既有告警依赖它）。
@@ -262,7 +262,7 @@ class RequestContextMiddleware:
             # 字段只留排障必要项：client_ip/user_agent/request_id/env/pid 不再打印。
             business_failed = _is_business_failure(bytes(response_prefix))
             failed = had_exception or status_code >= 400 or business_failed
-            if failed:
+            if failed and not is_ignored_probe_path(scope.get("path", "")):
                 access_extra: dict[str, Any] = {
                     "event": "http_access_failed",
                     "method": scope.get("method", ""),

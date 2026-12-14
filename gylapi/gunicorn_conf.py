@@ -1,7 +1,8 @@
 """Gunicorn 配置（生产多 worker）。
 
 关键点：关闭 gunicorn 默认 logging 配置，避免覆盖 gylapi 的 JSON formatter。
-访问日志由 RequestContextMiddleware 统一输出；gunicorn 自身只保留 error 到 stderr。
+访问日志由 RequestContextMiddleware 统一输出；gunicorn 自身日志走 stderr，
+由 start_gylapi.sh 的 `2>&1` 收进 gylapi-stdout.log，不再单独写 gunicorn.log。
 
 指标多进程聚合：prometheus_client 默认 registry 是进程内内存，4 个 worker 各自
 一份导致 /metrics 只看到命中 worker 的约 1/4 计数。启用官方 mmap 多进程模式：
@@ -49,7 +50,7 @@ def _selected_env() -> str:
 
 
 def on_starting(server) -> None:  # noqa: ANN001 - gunicorn 钩子签名
-    """启动时把环境信息打一条到 gunicorn.log，业务日志不再逐行带 env。"""
+    """启动时把环境信息打一条到 gunicorn 自身日志（stderr → gylapi-stdout.log），业务日志不再逐行带 env。"""
     server.log.info(
         "gylapi startup env=%s bind=%s workers=%s",
         _selected_env(),
@@ -83,10 +84,10 @@ max_requests = 2000
 max_requests_jitter = 200
 preload_app = False
 accesslog = None
-# gunicorn/uvicorn 自身日志（启动、worker 生命周期）写到独立文件，
-# 不再与 gylapi 结构化日志混在 stdout。本地未设 GYL_LOG_DIR 时仍走 stderr。
-_log_dir = os.getenv("GYL_LOG_DIR", "")
-errorlog = str(Path(_log_dir) / "gunicorn.log") if _log_dir else "-"
+# gunicorn/uvicorn 自身日志（启动、worker 生命周期、未捕获 traceback）走 stderr，
+# 由 start_gylapi.sh 的 `>> ... 2>&1` 收进 gylapi-stdout.log，不再单独写 gunicorn.log。
+# 业务日志默认不写 stdout（GYL_LOG_STDOUT=off），因此 gylapi-stdout.log 只留进程级输出。
+errorlog = "-"
 loglevel = "info"
 
 logconfig_dict = {
