@@ -128,7 +128,13 @@ oracle_env = {
     # nsshouma 系统
     "ORACLE_NSSHOUMA_USER": "sam1_db_bzbb",
     "ORACLE_NSSHOUMA_PASSWORD": "123456",
-    "ORACLE_NSSHOUMA_DSN": "192.168.3.66:1521/orcl"
+    "ORACLE_NSSHOUMA_DSN": "192.168.3.66:1521/orcl",
+
+    # 危急值 系统
+    "ORACLE_CV_USER": "system",
+    "ORACLE_CV_PASSWORD": "d67v7rbZyV",
+    "ORACLE_CV_DSN": "192.168.3.240:1521/ORCL"
+
 }
 
 # 连接池（全局单例）

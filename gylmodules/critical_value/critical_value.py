@@ -28,57 +28,184 @@ cv_id_lock = threading.Lock()
 logger = logging.getLogger(__name__)
 
 
+# 查询所有部门信息  并缓存到 redis
+def cache_all_dept_info(jdata):
+    try:
+        start_tiem = time.time()
+        db = DbUtil('192.168.3.12', 'root', '123123', "oa_test")
+        rs = ""
+        if jdata.get('dept_type'): rs += f" and dept_type='{jdata['dept_type']}'"
+        if jdata.get('his_id'): rs += f" and ori_id='{jdata['his_id']}'"
+        sql = f"select dept_id, dept_name, dept_code, ori_id as his_dept_id, dept_mng_name, dept_mng from hr_dept where dept_source=3 and comp_id=12 {rs}"
+        dff = db.query_all(sql)
 
-def call_third_systems_obtain_data(type: str, param: dict):
-    data = []
-    max_retries, retry_count, retry_delay = 3, 0, 1
-    while retry_count < max_retries:
-        try:
-            if global_config.run_in_local:
-                response = requests.post(f"http://192.168.124.8:6080/int_api", timeout=3, json=param)
+        # 查询所有用户信息  his_dept_pers 中需要
+        sql = f"SELECT a.pers_id, a.password, b.pers_name, b.emp_nub FROM sys_user a left join hr_pers_main b on a.pers_id=b.pers_id"
+        dff_pers = db.query_all(sql)
+        del db
+
+        if len(dff) > 0:
+            redis_client = redis.Redis(connection_pool=pool)
+            for d in dff:
+                redis_client.hset(cv_config.DEPT_INFO_REDIS_KEY, d.get('his_dept_id'),
+                                  json.dumps(d, default=str))
+                if not redis_client.hexists(cv_config.DEPT_INFO_REDIS_KEY, d.get('dept_code')):
+                    redis_client.hset(cv_config.DEPT_INFO_REDIS_KEY, d.get('dept_code'),
+                                      json.dumps(d, default=str))
+
+        if dff_pers:
+            for i in dff_pers:
+                try:
+                    if not i['pers_id'] or not i['emp_nub']:
+                        continue
+                    key = "PERS_IDD:{}".format(str(i['pers_id']))
+                    redis_client.set(key, json.dumps(i, default=str, ensure_ascii=False))
+                    key = "USERNAMED:{}".format(str(i['emp_nub'].upper()))
+                    redis_client.set(key, i['pers_id'])
+                except Exception as e:
+                    logger.error(f"cache_all_dept_info: An unexpected error occurred: {e}, {i}")
+
+        logger.info(f"cache_all_dept_info: all done {time.time() - start_tiem} s")
+        return dff
+    except Exception as e:
+        logger.error(f"cache_all_dept_info: An unexpected error occurred: {e}")
+        return []
+
+# cache_all_dept_info({"dept_type": 0, "comp_id": 12})
+
+# 查询医院部门下的所有用户信息
+def his_dept_pers(jdata):
+    try:
+        rsl = []
+        if jdata['comp_id'] == 12:
+            searchd = {'his_dept_id': 'b.keshibqid', 'pers_id': 'a.zhigongid', 'pers_no': 'a.zhigonggh', 'pers_name': 'a.zhigongxm'}
+        else:
+            searchd = {'his_dept_id': 'b.部门id', 'pers_id': 'a.id', 'pers_no': 'a.编号', 'pers_name': 'a.姓名'}
+        for s in ['his_dept_id', 'pers_id', 'pers_no']:
+            if jdata.get(s): rsl.append(f"{searchd[s]}='{jdata[s]}'")
+        if jdata.get('pers_name'):
+            rsl.append(f" {searchd['pers_name']} like '%{jdata['pers_name']}%'")
+
+        rs = " and ".join(rsl)
+        dff = []
+        if jdata['comp_id'] == 12:
+            sql = f"""select a.zhigongxm as "PERS_NAME", a.zhigonggh as "EMP_NUB", a.zhigongid as "PERS_ID", a.hesuanks, b.keshibqid as "HIS_DEPT_ID", 
+                  b.keshibqmc as "DEPT_NAME", a.dianhua from df_zhushuju.gy_zhigongda a left join df_zhushuju.gy_zhigongks b on a.zhigongid=b.zhigongid where {rs}"""
+            dff = global_tools.call_new_his_pg(sql)
+            redis_client = redis.Redis(connection_pool=pool)
+            for i in dff:
+                for s in ['PERS_ID', 'HIS_DEPT_ID']:
+                    try: i[s] = int(i[s])
+                    except: pass
+                i['缺省'] = 1 if i['hesuanks'] and int(i['hesuanks']) == i['HIS_DEPT_ID'] else 0
+                emp_no = "U" + "0" * (5 - len(i['EMP_NUB'])) + i['EMP_NUB']
+                key = "USERNAMED:{}".format(emp_no)
+                oa_pers_id = redis_client.get(key)
+                i['oa_pers_id'] = oa_pers_id if oa_pers_id else 0
+        else:
+            logger.info("暂时不查询其他医院的用户信息")
+
+        if dff and isinstance(dff, list) and len(dff) > 0:
+            result = [item for item in dff if item.get("缺省") == 1]
+            if result:
+                return result[0].get('HIS_DEPT_ID'), result[0].get('DEPT_NAME'), \
+                    result[0].get('PERS_NAME'), result[0].get('oa_pers_id')
+            return dff[0].get('HIS_DEPT_ID'), dff[0].get('DEPT_NAME'), \
+                dff[0].get('PERS_NAME'), dff[0].get('oa_pers_id')
+        else:
+            logger.error(f'根据员工号抓取部门信息失败 {jdata}')
+            return -1, 'unknow', 'unkonw', -1
+    except Exception as e:
+        logger.error(f'根据员工号抓取部门信息失败 {jdata} {e}')
+        return -1, 'unknow', 'unkonw', -1
+
+# print(his_dept_pers({"pers_no": '0208', "comp_id": 12}))
+
+def cv_data_feedback(table_name, dff, keyl=None, updatel=None, datel=None, timel=None, rawl=None):
+    # keyl: 查询用key 无代表新增 updatel 更新字段
+    # dff可以多，先把keyl和updatel的字段汇总，找到各自位置
+    # 成功返回1 失败 0
+    if not dff: return 1
+    if not keyl: keyl = []
+    if not datel: datel = []
+    if not timel: timel = []
+    if not rawl: rawl = []
+    if not updatel: updatel = list(dff[0].keys())
+    wholel = updatel + keyl
+    paramd = {wholel[i]: i + 1 for i in range(len(wholel))}
+    def get_updatestr(needl):
+        templ = []
+        for i in needl:
+            leftp = f'"{i}"' if '.' in i else i
+            if i in timel:
+                rightp = f"to_date(:%s, 'yyyy-mm-dd HH24:MI:SS')" % paramd[i]
+            elif i in datel:
+                rightp = f"to_date(:%s, 'yyyy-mm-dd')" % paramd[i]
+            elif i in rawl:
+                rightp = f"hextoraw(:%s)" % paramd[i]
             else:
-                response = requests.post(f"http://127.0.0.1:6080/int_api", timeout=6, json=param)
-            # 检查 HTTP 状态码
-            response.raise_for_status()
-            data = response.text
-            data = json.loads(data)
-            data = data.get('data')
-
-            if type == 'get_dept_info_by_emp_num':
-                # 使用列表推导式提取 "缺省" 值为 1 的元素
-                if data and isinstance(data, list) and len(data) > 0:
-                    result = [item for item in data if item.get("缺省") == 1]
-                    if result:
-                        return result[0].get('HIS_DEPT_ID'), result[0].get('DEPT_NAME'), \
-                            result[0].get('PERS_NAME'), result[0].get('oa_pers_id')
-                    return data[0].get('HIS_DEPT_ID'), data[0].get('DEPT_NAME'), \
-                        data[0].get('PERS_NAME'), data[0].get('oa_pers_id')
-                else:
-                    logger.error(f'根据员工号抓取部门信息失败 {param}')
-                    return -1, 'unknow', 'unkonw', -1
-
-            elif type == 'cache_all_dept_info':
-                # 缓存所有科室信息
-                redis_client = redis.Redis(connection_pool=pool)
-                if len(data) > 0:
-                    for d in data:
-                        redis_client.hset(cv_config.DEPT_INFO_REDIS_KEY, d.get('his_dept_id'),
-                                          json.dumps(d, default=str))
-                        if not redis_client.hexists(cv_config.DEPT_INFO_REDIS_KEY, d.get('dept_code')):
-                            redis_client.hset(cv_config.DEPT_INFO_REDIS_KEY, d.get('dept_code'),
-                                              json.dumps(d, default=str))
-
-            return data
-        except Exception as e:
-            retry_count += 1
-            if retry_count < max_retries:
-                sleep_time = retry_delay * (2 ** (retry_count - 1))  # 指数退避
-                logger.debug(f"cv call_third_systems_obtain_data 第 {retry_count}/{max_retries} 次重试... {sleep_time} 秒后重试")
-                time.sleep(sleep_time)
+                rightp = ':%s' % paramd[i]
+            templ.append('%s=%s' % (leftp, rightp))
+        return ','.join(templ)
+    rsupdate = get_updatestr(updatel)
+    if keyl:
+        rskey = get_updatestr(keyl)
+        sql = f"update {table_name} SET {rsupdate} where {rskey}"
+    else:
+        colstr = ','.join(f'"{i}"' for i in updatel)
+        valuell = []
+        for i in updatel:
+            if i in timel:
+                valuell.append(f"to_date(:%s, 'yyyy-mm-dd HH24:MI:SS')" % paramd[i])
+            elif i in datel:
+                valuell.append(f"to_date(:%s, 'yyyy-mm-dd')" % paramd[i])
+            elif i in rawl:
+                valuell.append(f"hextoraw(:%s)" % paramd[i])
             else:
-                logger.error(f"cv call_third_systems_obtain_data 已达最大重试次数 {max_retries}。最后错误: {str(e)}\n")
-                return []
+                valuell.append(':%s' % paramd[i])
+        valuel = ','.join(valuell)
+        sql = f"insert into {table_name} ({colstr}) values ({valuel})"
 
+    pool = None
+    conn = None
+    cursor = None
+    try:
+        pool = global_tools.get_oracle_pool('cv')
+        conn = pool.acquire()
+        cursor = conn.cursor()
+
+        for n in range(len(dff) // 600 + 1):
+            nl = dff[n * 600:(n + 1) * 600]
+            if not nl: continue
+            paraml = [[str(row[s]) for s in wholel] for row in nl]
+            try:
+                cursor.executemany(sql, paraml)
+                conn.commit()
+            except Exception as e:
+                logger.warning(f'executemany error {e} sql {sql} paraml {paraml}')
+
+    except Exception as e:
+        logger.error(f"危急值 data_feetback: sql {sql}, exception {e}")
+        raise
+    finally:
+        if cursor is not None:
+            cursor.close()
+        if conn is not None and pool is not None:
+            pool.release(conn)
+
+
+# table_name = "NS_EXT.PACS危急值上报表"
+# table_name = "inter_lab_resultalert"
+
+# 作废危急值
+# cv_data_feedback(table_name, [{"RESULTALERTID": '4221', "VALIDFLAG": "1"}], keyl=["RESULTALERTID"],
+#                  updatel=["VALIDFLAG"], datel=[], timel=[])
+# 医生接收
+# datal = [{"RESULTALERTID": '4221', "HISCHECKMAN": '测试', "HISCHECKDT": '2024-03-29 11:53:37', "HISCHECKINFO": '已确认'}]
+# cv_data_feedback(table_name, datal, keyl=["RESULTALERTID"], updatel=["HISCHECKMAN", "HISCHECKDT", "HISCHECKINFO"], datel=["HISCHECKDT"], timel=["HISCHECKDT"])
+# 医生处理
+# datal = [{"RESULTALERTID": '4221', "HISCHECKMAN1": '测试', "HISCHECKDT1": '2024-03-29 11:53:47', "HISCHECKINFO1": '已确认'}]
+# cv_data_feedback(table_name, datal, keyl=["RESULTALERTID"], updatel=["HISCHECKMAN1", "HISCHECKDT1", "HISCHECKINFO1"], datel=["HISCHECKDT1"], timel=["HISCHECKDT1"])
 
 """操作缓存"""
 def write_cache(key, value):
@@ -151,12 +278,7 @@ def pull_running_cv():
         redis_client.delete(key)
 
     # 缓存所有部门信息 dept_type 1 临床科室 2 护理单元 0 全部
-    call_third_systems_obtain_data('cache_all_dept_info', {
-        "type": "his_dept",
-        "dept_type": 0,
-        "comp_id": 12,
-        "randstr": "XPFDFZDF7193CIONS1PD7XCJ3AD4ORRC"
-    })
+    cache_all_dept_info({"dept_type": 0, "comp_id": 12})
 
     db = DbUtil(global_config.DB_HOST, global_config.DB_USERNAME, global_config.DB_PASSWORD,
                 global_config.DB_DATABASE_GYL)
@@ -471,12 +593,7 @@ def invalid_remote_crisis_value(cv_id, cv_source):
         table_name = "NS_EXT.PACS危急值上报表"
         if int(cv_source) == 2:
             table_name = "inter_lab_resultalert"
-        param = {
-            "type": "orcl_db_update", "db_source": "ztorcl", "randstr": "XPFDFZDF7193CIONS1PD7XCJ3AD4ORRC",
-            "table_name": table_name, "datal": [{"RESULTALERTID": cv_id, "VALIDFLAG": "0"}],
-            "updatel": ["VALIDFLAG"], "datel": [], "intl": [], "keyl": ["RESULTALERTID"]
-        }
-        call_third_systems_obtain_data('data_feedback', param)
+        cv_data_feedback(table_name, [{"RESULTALERTID": cv_id, "VALIDFLAG": "0"}], keyl=["RESULTALERTID"], updatel=["VALIDFLAG"], datel=[], timel=[])
     except Exception as e:
         logger.error(f'作废远程危机值异常, {e}')
 
@@ -489,13 +606,13 @@ def notiaction_alert_man(msg: str, pers_id, pers_name):
     message_server.send_notification_message(1, 110100, 'admin',
                                              pers_id, pers_name,
                                              json.dumps(msg, default=str))
-    try:
-        call_third_systems_obtain_data('send_wx_msg', {
-            "type": "send_wx_msg",
-            "key_d": {"type": 71, "process_id": 11527, "action": 4, "title": "危急值上报反馈", "content": msg},
-            "randstr": "XPFDFZDF7193CIONS1PD7XCJ3AD4ORRC", "pers_id": pers_id, "force_notice": 1})
-    except Exception as e:
-        logger.error(f"通知危急值上报人员时出现异常, pers_id = {pers_id}, {e}")
+    # try:
+    #     call_third_systems_obtain_data('send_wx_msg', {
+    #         "type": "send_wx_msg",
+    #         "key_d": {"type": 71, "process_id": 11527, "action": 4, "title": "危急值上报反馈", "content": msg},
+    #         "randstr": "XPFDFZDF7193CIONS1PD7XCJ3AD4ORRC", "pers_id": pers_id, "force_notice": 1})
+    # except Exception as e:
+    #     logger.error(f"通知危急值上报人员时出现异常, pers_id = {pers_id}, {e}")
 
 
 """查询患者最近半小时内是否上报过危急值"""
@@ -578,11 +695,8 @@ def manual_report_cv(json_data):
         if not pno:
             pno = ''
         pno = pno.replace('U', '').replace('u', '')
-        param = {"type": "his_dept_pers", "his_no": pno, "comp_id": 12,
-                 "randstr": "XPFDFZDF7193CIONS1PD7XCJ3AD4ORRC"}
         json_data['alert_dept_id'], json_data['alert_dept_name'], \
-            json_data['alertman_name'], json_data['alertman_pers_id'] = \
-            call_third_systems_obtain_data('get_dept_info_by_emp_num', param)
+            json_data['alertman_name'], json_data['alertman_pers_id'] = his_dept_pers({"pers_no": pno, "comp_id": 12})
         if json_data['alertman'] in cv_config.personnel_in_ultrasound2:
             # his中不区分超声一/二，但是科室要求区分，这里手动区分
             json_data['alert_dept_id'] = 1000800
@@ -771,10 +885,8 @@ def create_cv_by_system(json_data, cv_source):
         if not pno:
             pno = ''
         pno = pno.replace('U', '').replace('u', '')
-        param = {"type": "his_dept_pers", "his_no": pno, "comp_id": 12,
-                 "randstr": "XPFDFZDF7193CIONS1PD7XCJ3AD4ORRC"}
         cvd['alert_dept_id'], cvd['alert_dept_name'], cvd['alertman_name'], cvd['alertman_pers_id'] = \
-            call_third_systems_obtain_data('get_dept_info_by_emp_num', param)
+            his_dept_pers({"pers_no": pno, "comp_id": 12})
         if cvd['alertman'] in cv_config.personnel_in_ultrasound2:
             # his中不区分超声一/二，但是科室要求区分，这里手动区分
             cvd['alert_dept_id'] = 1000800
@@ -807,9 +919,7 @@ def create_cv_by_system(json_data, cv_source):
     cvd['patient_bed_num'] = json_data.get('REQ_BEDNO') if json_data.get('REQ_BEDNO') else 0
     cvd['req_docno'] = json_data.get('REQ_DOCNO') if json_data.get('REQ_DOCNO') else '0'
     if str(cvd['req_docno']).isdigit() and str(cvd['req_docno']) != '0':
-        _, _, name, _ = call_third_systems_obtain_data('get_dept_info_by_emp_num', {
-            "type": "his_dept_pers", "his_no": str(cvd['req_docno']), "comp_id": 12,
-            "randstr": "XPFDFZDF7193CIONS1PD7XCJ3AD4ORRC"})
+        _, _, name, _ = his_dept_pers({"pers_no": str(cvd['req_docno']), "comp_id": 12})
         cvd['req_docno'] = name if name != 'unkonw' else json_data.get('REQ_DOCNO')
 
     if json_data.get('REQ_WARDNO'):
@@ -1450,19 +1560,7 @@ def data_feedback(cv_id, cv_source, confirmer, timer, confirm_info, type: int):
         table_name = "inter_lab_resultalert"
     else:
         table_name = "NS_EXT.PACS危急值上报表"
-    param = {
-        "type": "orcl_db_update",
-        "db_source": "ztorcl",
-        "randstr": "XPFDFZDF7193CIONS1PD7XCJ3AD4ORRC",
-        "table_name": table_name,
-        "datal": datal,
-        "updatel": updatel,
-        "timel": datel,
-        "intl": intl,
-        "keyl": ["RESULTALERTID"]
-    }
-
-    call_third_systems_obtain_data('data_feedback', param)
+    cv_data_feedback(table_name, datal, keyl=["RESULTALERTID"], updatel=updatel, datel=datel, timel=datel)
 
 
 """心电系统数据回写"""
@@ -1686,7 +1784,7 @@ def safe_post(data, method_name, timeout=5, max_retries=3, backoff_factor=1):
                                      headers={"Content-Type": "application/xml", "Methodname": method_name},
                                      data=data)
             response.raise_for_status()  # 检查 HTTP 状态码
-            print(f"{datetime.now()} 危机值同步 HIS 成功: {response.text}")
+            # print(f"{datetime.now()} 危机值同步 HIS 成功: {response.text}")
             return response.text  # 成功则返回响应数据
         except Exception as e:
             last_exception = e
@@ -1851,7 +1949,7 @@ def send_to_his(cv_record):
         .replace('{chakanysid}', str(cv_record.get('doctor_recv_id')) if cv_record.get('doctor_recv_id') else '0') \
         .replace('{chakanysxm}', cv_record.get('doctor_recv_name') if cv_record.get('doctor_recv_name') else '0')
 
-    print(his_sync_data)
+    # print(his_sync_data)
     safe_post(his_sync_data, 'WeiJZInfoAdd')
 
 

@@ -1,41 +1,10 @@
 import logging
-import time
 
 from gylmodules import global_config, global_tools
 from gylmodules.utils.db_utils_new import DbUtil
-import requests
-import json
 from datetime import datetime
 
 logger = logging.getLogger(__name__)
-
-
-
-def call_third_systems(param: dict):
-    data = []
-    max_retries, retry_count, retry_delay = 3, 0, 1
-    while retry_count < max_retries:
-        try:
-            if global_config.run_in_local:
-                response = requests.post(f"http://192.168.124.8:6080/int_api", timeout=3, json=param)
-            else:
-                response = requests.post(f"http://127.0.0.1:6080/int_api", timeout=3, json=param)
-            # 检查 HTTP 状态码
-            response.raise_for_status()
-            data = response.text
-            data = json.loads(data)
-            data = data.get('data')
-
-            return data
-        except Exception as e:
-            retry_count += 1
-            if retry_count < max_retries:
-                sleep_time = retry_delay * (2 ** (retry_count - 1))  # 指数退避
-                logger.warning(f"orcl_db_read 第 {retry_count}/{max_retries} 次重试... {sleep_time} 秒后重试")
-                time.sleep(sleep_time)
-            else:
-                logger.error(f"orcl_db_read 已达最大重试次数 {max_retries}。最后错误: {str(e)}\n")
-                return []
 
 
 """
@@ -58,23 +27,11 @@ def check_crisis_value_count(json_data):
         ora_dt_condation = f" ALERTDT BETWEEN to_date('{start_dt}', 'yyyy-mm-dd hh24:mi:ss') " \
                            f"AND to_date('{end_dt}', 'yyyy-mm-dd hh24:mi:ss')"
         mysql_dt_condation = f" time BETWEEN '{start_dt}' AND '{end_dt}' "
-    param = {
-        "type": "orcl_db_read",
-        "db_source": "ztorcl",
-        "randstr": "XPFDFZDF7193CIONS1PD7XCJ3AD4ORRC",
-        "sql": f"SELECT inter_lab_resultalert.*, 2 AS \"cv_source\"  FROM inter_lab_resultalert WHERE {ora_dt_condation}"
-    }
-    lis_cv = call_third_systems(param)
+    lis_cv = global_tools.call_new_his(f"SELECT inter_lab_resultalert.*, 2 AS \"cv_source\"  FROM inter_lab_resultalert WHERE {ora_dt_condation}", sys='cv')
     if not lis_cv:
         lis_cv = []
 
-    param = {
-        "type": "orcl_db_read",
-        "db_source": "ztorcl",
-        "randstr": "XPFDFZDF7193CIONS1PD7XCJ3AD4ORRC",
-        "sql": f"SELECT * FROM NS_EXT.PACS危急值上报表 WHERE {ora_dt_condation}"
-    }
-    oth_cv = call_third_systems(param)
+    oth_cv = global_tools.call_new_his(f"SELECT * FROM NS_EXT.PACS危急值上报表 WHERE {ora_dt_condation}", sys='cv')
     if not oth_cv:
         oth_cv = []
 

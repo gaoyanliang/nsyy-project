@@ -13,7 +13,7 @@ from gylmodules import global_config
 from gylmodules.composite_appointment.ca_server import run_everyday
 from gylmodules.composite_appointment.update_doc_scheduling import do_update, update_today_doc_info
 from gylmodules.critical_value import cv_config, cv_time
-from gylmodules.critical_value.critical_value import call_third_systems_obtain_data, query_baogao_sj
+from gylmodules.critical_value.critical_value import query_baogao_sj, cache_all_dept_info
 from apscheduler.schedulers.background import BackgroundScheduler
 
 from gylmodules.critical_value.cv_manage import fetch_cv_record
@@ -196,9 +196,7 @@ def handle_timeout_cv():
 
 def regular_update_dept_info():
     # dept_type 1 临床科室 2 护理单元 0 全部
-    param = {"type": "his_dept", "dept_type": 0, "comp_id": 12,
-             "randstr": "XPFDFZDF7193CIONS1PD7XCJ3AD4ORRC"}
-    call_third_systems_obtain_data('cache_all_dept_info', param)
+    cache_all_dept_info({"dept_type": 0, "comp_id": 12})
 
 
 """
