@@ -864,42 +864,42 @@ if __name__ == "__main__":
         # with DbUtil('192.168.3.12', 'gyl', '123456', 'nsyy_gyl') as db:
             need_update = db.query_all("SELECT 医保结算流水号 FROM nsyy_gyl.dip_patient "
                                        "where 医保结算流水号 = CONCAT(住院号, '_', 住院次数) and 来源 = '南阳南石医院'")
-        if need_update:
-            need_update = [item.get('医保结算流水号') for item in need_update]
-            all_id = {f"{item.get('住院号')}_{item.get('住院次数')}": item.get('医保结算流水号') for item in all_get_patients if item.get('医保结算流水号')}
-            sql = """ UPDATE IGNORE nsyy_gyl.dip_patient
-                    SET 医保结算流水号 = CASE
-                """
-            count = 0
-            for item in need_update:
-                if item in all_id:
-                    count += 1
-                    id = all_id[item]
-                    item = item.split('_')
-                    sql += f"WHEN 住院号 = '{item[0]}' AND 住院次数 = {item[1]} THEN '{id}'\n"
-            sql += "END WHERE 医保结算流水号 = CONCAT(住院号, '_', 住院次数) and 来源 = '南阳南石医院'"
-            if count > 0:
-                db.execute(sql, need_commit=True)
-            logger.info(f"更新了 {count} 条医保结算流水号")
+            if need_update:
+                need_update = [item.get('医保结算流水号') for item in need_update]
+                all_id = {f"{item.get('住院号')}_{item.get('住院次数')}": item.get('医保结算流水号') for item in all_get_patients if item.get('医保结算流水号')}
+                sql = """ UPDATE IGNORE nsyy_gyl.dip_patient
+                        SET 医保结算流水号 = CASE
+                    """
+                count = 0
+                for item in need_update:
+                    if item in all_id:
+                        count += 1
+                        id = all_id[item]
+                        item = item.split('_')
+                        sql += f"WHEN 住院号 = '{item[0]}' AND 住院次数 = {item[1]} THEN '{id}'\n"
+                sql += "END WHERE 医保结算流水号 = CONCAT(住院号, '_', 住院次数) and 来源 = '南阳南石医院'"
+                if count > 0:
+                    db.execute(sql, need_commit=True)
+                logger.info(f"更新了 {count} 条医保结算流水号")
 
         # 2. 查询 前一天更新的患者（出院患者/清单变化患者/病历修改患者）
-        change_patients = query_patients()
-        if not change_patients:
+        patients_7day = query_patients()
+        if not patients_7day:
             logger.info("没有找到7天前出院患者")
             exit(0)
-        logger.info(f"一共查询到 {len(change_patients)} 条前一天需要更新的患者（7天前出院患者）")
+        logger.info(f"一共查询到 {len(patients_7day)} 条需要更新的患者（7天前出院患者）")
 
         # 1.2 过滤掉2天前结算的数据
-        filtered = [f"{item.get('zhuyuanhao')}_{item.get('zhuyuancs')}" for item in change_patients]
+        filtered = [f"{item.get('zhuyuanhao')}_{item.get('zhuyuancs')}" for item in patients_7day]
         insert_patients = [item for item in all_get_patients if
                            f"{item.get('住院号')}_{item.get('住院次数')}" in filtered]
         client.write_to_db(insert_patients)
-        logger.info(f"{start_date} - {end_date} {len(insert_patients)} 数据导入完成, 耗时 {time.time() - start_time} s")
+        logger.info(f" {len(insert_patients)} 数据导入完成, 耗时 {time.time() - start_time} s")
 
         # 过滤掉今天从365中更新的患者
         filtered = [f"{item.get('住院号')}_{item.get('住院次数')}" for item in all_get_patients]
-        need_update_change_patients = [item for item in change_patients if f"{item.get('zhuyuanhao')}_{item.get('zhuyuancs')}" not in filtered]
-        logger.info(f"一共过滤出 {len(need_update_change_patients)} 条前一天需要更新的患者（出院患者）")
+        need_update_change_patients = [item for item in patients_7day if f"{item.get('zhuyuanhao')}_{item.get('zhuyuancs')}" not in filtered]
+        logger.info(f"一共过滤出 {len(need_update_change_patients)} 条7天前出院，但是清单中没有的患者（出院患者）")
         # 3. 处理已出院但是还没有结算的患者（已出院但是365清单指控中找不到的患者）, 更新的患者也需要更新数据所以可以用同一个处理逻辑，但是更新的患者还需要第四步
         handle_change_patients(need_update_change_patients, client)
 
