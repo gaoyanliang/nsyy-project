@@ -881,6 +881,10 @@ def doc_patient_list(jdata):
             sql = sql + f" and 住院医师 {ls_to_search(jdata['doc_name'])}"
             count_sql = count_sql + f" and 住院医师 {ls_to_search(jdata['doc_name'])}"
 
+    if jdata.get('key', ''):
+        sql = sql + f" and 姓名 like '%{jdata.get('key', '')}%' "
+        count_sql = count_sql + f" and 姓名 like  '%{jdata.get('key', '')}%' "
+
     sql = sql + " order by 出院时间 desc"
 
     if 'page_no' in jdata and 'no_on_page' in jdata:

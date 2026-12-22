@@ -113,20 +113,7 @@ def fetch_cv_record():
                 record = r
 
         # 解析日期字符串
-        formats = [
-            "%a, %d %b %Y %H:%M:%S %Z",  # Tue, 09 Dec 2025 03:20:00 GMT
-            "%Y-%m-%d %H:%M:%S",  # 2025-12-09 03:20:00
-        ]
         date_object = record[0]
-        for fmt in formats:
-            try:
-                date_object = datetime.strptime(record[0], fmt)
-                break
-            except ValueError:
-                continue
-        else:
-            logger.error(f"Unsupported datetime format: {record[0]} cv_id = {cv.get('cv_id')}")
-            continue
         record_time = date_object.strftime("%Y-%m-%d %H:%M:%S")
 
         with DbUtil(global_config.DB_HOST, global_config.DB_USERNAME, global_config.DB_PASSWORD,
@@ -142,12 +129,12 @@ def fetch_cv_record():
 
 def query_cv_medical_record(patient_type, patient_id):
     sql = f"""
-        SELECT t2.bingrenid AS 病人ID, t.xingming AS 姓名, t.zhuyuanhao AS 住院号, t.zhuyuancs AS 主页id, 
+    SELECT t2.bingrenid AS 病人ID, t.xingming AS 姓名, t.zhuyuanhao AS 住院号, t.zhuyuancs AS 主页id, 
         t2.bingrenzyid AS 病人住院ID, t2.binglimc AS 文档名称, t2.chuangjiansj AS "创建时间", t2.jilusj AS 编辑时间,
         t3.wenjiannr AS "CONTENT" FROM df_bingli.ws_binglijl t2 JOIN df_bingli.ws_binglijlnr t3
         ON t2.binglijlid = t3.binglijlid LEFT JOIN df_jj_zhuyuan.zy_bingrenxx t ON t2.bingrenzyid = t.bingrenzyid
         WHERE t2.binglimc = '危急值报告处置记录' AND t2.zuofeibz = 0 AND t2.menzhenzybz = 2
-        AND t.zhuyuanhao = '{patient_id}' AND t2.jilusj >= sysdate - 3 order by t2.chuangjiansj desc
+        AND t.zhuyuanhao = '{patient_id}' AND t2.jilusj >= current_date - 3 order by t2.chuangjiansj desc
     """
     if patient_type != 3:
         sql = f"""
@@ -161,7 +148,7 @@ def query_cv_medical_record(patient_type, patient_id):
             AND t2.zuofeibz = 0 AND t2.menzhenzybz = 1
             AND (a.jiuzhenkh = '{patient_id}' or a.bingrenid = '{patient_id}' or a.jiuzhenid = '{patient_id}')
         """
-    data = global_tools.call_new_his(sql=sql, clobl=['CONTENT'])
+    data = global_tools.call_new_his_pg(sql=sql)
     if not data:
         return []
     ret_data = []

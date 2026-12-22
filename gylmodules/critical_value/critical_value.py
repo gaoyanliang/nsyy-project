@@ -946,7 +946,7 @@ def create_cv_by_system(json_data, cv_source):
             case when chuyuanrq IS NULL then null else dangqianksid end  "出院科室ID" , dangqiancwbm "当前床号" 
             FROM df_jj_zhuyuan.zy_bingrenxx WHERE zhuyuanhao = '{cvd['patient_treat_id']}' and zaiyuanzt = 0 ORDER BY ruyuanrq DESC
         """
-        data = global_tools.call_new_his(sql)
+        data = global_tools.call_new_his_pg(sql)
         if data and data[0]:
             if data[0].get('ZHUYUANCS'):
                 cvd['zhuyuancs'] = data[0].get('ZHUYUANCS')
@@ -1242,7 +1242,7 @@ def confirm_receipt_cv(json_data):
     confirmer_name = json_data.get("confirmer_name")
     confirmer_id = json_data.get("confirmer_id")
     confirm_info = json_data.get('confirm_info')
-    confirm_type = json_data.get("confirm_type")
+    confirm_type = int(json_data.get("confirm_type"))
 
     db = DbUtil(global_config.DB_HOST, global_config.DB_USERNAME, global_config.DB_PASSWORD,
                 global_config.DB_DATABASE_GYL)
@@ -1349,7 +1349,7 @@ def doctor_handle_cv(json_data):
 
             create_time = datetime.strptime(create_time, "%a, %d %b %Y %H:%M:%S GMT")
             update_total_timeout_sql = ''
-            if (cur_time - create_time).seconds > int(timeout):
+            if (cur_time - create_time).total_seconds() > int(timeout):
                 update_total_timeout_sql = 'is_timeout = 1 , '
 
             ht = ''
@@ -1809,13 +1809,13 @@ def send_to_his(cv_record):
 
     patient_treat_id = cv_record.get('patient_treat_id', 'unknown')
 
+    alertdt = cv_record.get('alertdt').strftime('%Y-%m-%d %H:%M:%S')
     if int(cv_record.get("patient_type")) == 3:
-        sql = f"""
-            select xingming 姓名, xingbiemc 性别, nianling 年龄, 
-            bingrenzyid	病人住院ID, zhuyuanhao 住院号, binganhao 病案号, bingrenid 病人ID, dangqiancwbm 当前床位编码, 
+        sql = f"""select xingming 姓名, xingbiemc 性别, nianling 年龄, 
+            bingrenzyid "病人住院ID", zhuyuanhao 住院号, binganhao 病案号, bingrenid "病人ID", dangqiancwbm 当前床位编码, 
             dangqianksid 当前科室, dangqianksmc 当前科室名称, dangqianbqid 当前病区, dangqianbqmc 当前病区名称 
             from df_jj_zhuyuan.zy_bingrenxx where (zhuyuanhao = '{patient_treat_id}' or jiuzhenkh = '{patient_treat_id}' 
-            or bingrenid = '{patient_treat_id}') and zaiyuanzt = 0 ORDER BY jiandangrq DESC
+            or bingrenid = '{patient_treat_id}') and '{alertdt}'::timestamp <=coalesce(chuyuanrq,'2099-01-01'::timestamp) and '{alertdt}'::timestamp >= ruyuanrq ORDER BY jiandangrq DESC
         """
     else:
         sql = f"""
@@ -1824,7 +1824,7 @@ def send_to_his(cv_record):
             jiezhensj 接诊时间, jiuzhenkh 就诊卡号, jiuzhenid 就诊序号 from df_lc_menzhen.zj_jiuzhenxx where zuofeibz=0 
             and (jiuzhenkh='{patient_treat_id}' or bingrenid='{patient_treat_id}') order by jiezhensj desc
         """
-    patient_data = global_tools.call_new_his(sql)
+    patient_data = global_tools.call_new_his_pg(sql)
     if not patient_data:
         #没有的给默认值
         patient_data = [{
