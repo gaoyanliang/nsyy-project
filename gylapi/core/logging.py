@@ -18,13 +18,16 @@
     GYL_LOG_FILE_FORMAT    文件格式 json/text，默认 json（机器可索引）
     GYL_LOG_STDOUT         是否把业务日志也写 stdout：off(默认)/on；默认关闭以与
                            gylapi-stdout.log 职责分离，开启则两份文件重复
-    GYL_LOG_COMPACT        JSON 精简：on(默认) 省去 logger/service/host/message 等固定字段；
-                           WARNING+ 仍保留 module/func/line 便于排障。off 恢复全字段
+    GYL_LOG_COMPACT        JSON 精简：on(默认) 省去 logger/service/host 等固定字段，但仍
+                           输出 message（错误原因）与 location（WARNING+，文件:行号 函数），
+                           保证每条错误日志都能"看出原因 + 定位位置"。off 恢复全字段
     GYL_LOG_ACCESS_BODY    访问日志是否打印入参：on(默认)/off（middleware 读取）
     GYL_SERVICE_NAME       服务名字段，默认 gylapi
 
-JSON 固定字段只留 ts/level/event：request_id/env/pid/client_ip/user_agent 不再逐行打印
-（env 改由 gunicorn 启动日志打印一次）。ts 为本地时间 YYYY-MM-DD HH:MM:SS。
+JSON 固定字段 ts/level/message（+ WARNING+ 的 location）：request_id/env/pid/client_ip/user_agent
+不再逐行打印（env 改由 gunicorn 启动日志打印一次）。ts 为本地时间 YYYY-MM-DD HH:MM:SS。
+message 永远输出——它是错误原因的载体；compact 曾丢掉它导致错误日志变成只有 event/module/func 的空壳。
+location 形如 "gylapi/api/shift_change/router.py:90 _public_error"，一个字段即可定位源码。
 
 兼容：旧的 GYL_LOG_JSON=false 会同时降级为 text；新键显式存在时以新键为准。
 """
@@ -115,6 +118,12 @@ def _sanitize(value: Any, depth: int = 0) -> Any:
 
 
 _EVENT_TOKEN = re.compile(r"^([a-z][a-z0-9_]*)(?:\s|=)")
+# message 里 "password=xxx"/"token=xxx" 形式的敏感值也要脱敏：compact 之前不输出
+# message 所以没暴露，现在输出后必须补上，否则绕过 extra 的 _sanitize。
+# 只匹配敏感键名，患者姓名/住院号等业务入参不在集合内，保持原样（业务入参不脱敏）。
+_SENSITIVE_KV = re.compile(
+    r"(?i)\b(" + "|".join(sorted(_SENSITIVE_KEYS)) + r")\s*=\s*(\"[^\"]*\"|'[^']*'|[^\s,;&]+)"
+)
 _FORMAT_ALIASES = {"json": "json", "text": "text", "plain": "text"}
 _TEXT_FIELD_PRIORITY = (
     "event",
@@ -125,6 +134,8 @@ _TEXT_FIELD_PRIORITY = (
     "route",
     "domain",
     "reason",
+    "business_msg",
+    "business_code",
     "code",
     "count",
     "request_id",
@@ -146,6 +157,11 @@ def _event_of(record: logging.LogRecord) -> str:
     return match.group(1) if match else ""
 
 
+def _sanitize_message(text: str) -> str:
+    """脱敏 message 里的敏感 key=value，其余（含业务入参）原样保留。"""
+    return _SENSITIVE_KV.sub(lambda m: f"{m.group(1)}=***", text)
+
+
 def _compact(value: Any, limit: int = 160) -> str:
     """把结构化字段压成单行，长文本截断，避免日志被 SQL/UA 撑爆。"""
     if isinstance(value, (dict, list, tuple, set)):
@@ -161,6 +177,24 @@ def _short_logger(name: str) -> str:
         if name.startswith(prefix):
             return name[len(prefix) :]
     return name
+
+
+def _location_of(record: logging.LogRecord) -> str:
+    """生成可直接跳到源码的定位串：相对路径:行号 函数。
+
+    用 pathname 而非 module，是因为多个域都有 router.py/server.py，
+    仅 module 名无法区分；相对项目根的路径配合行号才真正能定位。
+    """
+    pathname = record.pathname.replace("\\", "/")
+    for marker in ("/gylapi/", "/gyl_forward/"):
+        idx = pathname.rfind(marker)
+        if idx >= 0:
+            pathname = pathname[idx + 1 :]
+            break
+    else:
+        pathname = Path(pathname).name
+    func = record.funcName or "-"  # 手工构造的 LogRecord 可能没有 funcName
+    return f"{pathname}:{record.lineno} {func}"
 
 
 def _enabled_flag(raw: str | None, default: bool) -> bool:
@@ -217,33 +251,28 @@ class JsonFormatter(logging.Formatter):
         self._hostname = hostname
 
     def format(self, record: logging.LogRecord) -> str:
-        # 固定字段只留 ts/level/event：request_id/env/pid 每行重复且价值低，
-        # env 由 gunicorn 启动日志打印一次，request_id 仍保留在响应头 X-Request-Id。
-        # WARNING+ 才带代码定位字段。
+        # 固定字段 ts/level/message：message 是错误原因的载体，compact 下也必须输出，
+        # 否则 /scs/sign 这类"原因写在 message 里"的日志会退化成只有壳的
+        # {ts, level, event, module, func, line}，完全看不出错在哪。
+        # event 不再单独输出：事件名由调用方写在 message 首段（logfmt 惯例），一行自带分类。
+        # WARNING+ 额外带 location（相对路径:行号 函数），一个字段即可跳到源码。
         compact = self._config.compact
         local_ts = datetime.fromtimestamp(record.created).astimezone()
         payload: dict[str, Any] = {
             "ts": local_ts.strftime("%Y-%m-%d %H:%M:%S"),
             "level": record.levelname,
-            "event": _event_of(record) or "log",
+            "message": _sanitize_message(record.getMessage()),
         }
         if not compact:
             payload.update(
                 {
                     "logger": record.name,
-                    "message": record.getMessage(),
                     "service": self._config.service_name,
                     "host": self._hostname,
                 }
             )
         if not compact or record.levelno >= logging.WARNING:
-            payload.update(
-                {
-                    "module": record.module,
-                    "func": record.funcName,
-                    "line": record.lineno,
-                }
-            )
+            payload["location"] = _location_of(record)
 
         for key, value in record.__dict__.items():
             if key not in _RESERVED_LOGRECORD_KEYS and not key.startswith("_"):

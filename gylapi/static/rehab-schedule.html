@@ -1,0 +1,952 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>康复排班 · 南石医院综合管理平台</title>
+<style>
+:root {
+  --brand:#1890ff; --brand-hover:#46a6ff; --success:#13ce66; --warning:#ffba00; --danger:#ff4949;
+  --text:#303133; --reg:#606266; --sec:#909399; --border:#dcdfe6; --border-l:#e4e7ed; --border-ll:#ebeef5;
+  --bg:#f5f7fa; --card:#fff; --soft:#e8f4ff;
+}
+* { box-sizing:border-box; }
+html,body { margin:0; padding:0; }
+body { background:var(--bg); color:var(--reg); font-size:13px; line-height:1.5;
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif; }
+.page-wrap { max-width:1720px; margin:0 auto; padding:14px; }
+.card { background:var(--card); border:1px solid var(--border-l); border-radius:8px;
+  box-shadow:0 2px 12px 0 rgba(0,0,0,.05); }
+.title { font-size:15px; font-weight:600; color:var(--text); margin:0 0 12px;
+  padding-left:10px; border-left:3px solid var(--brand); display:flex; align-items:center; gap:10px; }
+.ctrl { display:flex; align-items:center; gap:6px; color:var(--reg); font-size:13px; }
+input,select { background:#fff; color:var(--reg); border:1px solid var(--border); border-radius:4px;
+  padding:0 9px; height:32px; font-size:13px; outline:none; }
+input:focus,select:focus { border-color:var(--brand); }
+input[type=date] { width:138px; }
+#base { width:170px; } #name { width:130px; } #dName { width:130px; }
+button { background:var(--brand); color:#fff; border:1px solid var(--brand); border-radius:4px;
+  padding:0 14px; height:32px; cursor:pointer; font-size:13px; }
+button:hover { background:var(--brand-hover); border-color:var(--brand-hover); }
+button.ghost { background:#fff; color:var(--reg); border-color:var(--border); }
+button.ghost:hover { color:var(--brand); border-color:var(--brand); }
+button.mini { height:26px; padding:0 9px; font-size:12px; }
+button.danger { background:#fff; color:var(--danger); border-color:#fbc4c4; }
+button.danger:hover { background:#ffeded; }
+button:disabled { opacity:.6; cursor:default; }
+.status { font-size:12px; padding:2px 9px; border-radius:10px; background:var(--bg); color:var(--sec);
+  border:1px solid var(--border-l); font-weight:400; }
+.status.ok { color:var(--success); background:#e7faf0; border-color:#d3f3df; }
+.status.err { color:var(--danger); background:#ffeded; border-color:#ffd6d6; }
+.cards { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:12px; margin-bottom:14px; }
+.stat { padding:13px 15px; position:relative; overflow:hidden; }
+.stat::before { content:""; position:absolute; left:0; top:0; bottom:0; width:3px; background:var(--brand); opacity:.75; }
+.stat .label { color:var(--sec); font-size:12px; }
+.stat .value { font-size:23px; font-weight:600; margin-top:5px; color:var(--text); }
+.stat .sub { color:var(--sec); font-size:11px; margin-top:3px; }
+
+.tab-card { overflow:hidden; margin-bottom:0; }
+.op-bar { display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding:10px 14px;
+  background:#fafcff; border-bottom:1px solid var(--border-l); }
+.op-label { font-weight:600; color:var(--text); }
+.op-select { min-width:180px; }
+.tabbar { display:flex; gap:0; padding:0 10px; border-bottom:2px solid var(--border-l); background:#fff; overflow-x:auto; }
+.tab { flex:0 0 auto; background:none; border:0; border-bottom:2px solid transparent; color:var(--reg);
+  font-size:14px; height:42px; line-height:42px; padding:0 18px; margin-bottom:-2px; border-radius:0; }
+.tab:hover { background:transparent; color:var(--brand); }
+.tab.active { color:var(--brand); border-bottom-color:var(--brand); font-weight:600; }
+.pane { display:none; }
+.pane.active { display:block; }
+/* 每个 Tab 自己的查询条件栏 */
+.filter-bar { display:flex; align-items:center; gap:8px 12px; flex-wrap:wrap;
+  padding:11px 16px; background:#fafbfc; border-bottom:1px solid var(--border-l); }
+.filter-bar .spacer { flex:1; }
+.pane-body { padding:14px 16px 16px; }
+.pane-head { font-size:14px; font-weight:600; color:var(--text); margin:0 0 10px;
+  display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.pane-head .bar { width:3px; height:14px; background:var(--brand); border-radius:2px; }
+.hint { color:var(--sec); font-size:11px; font-weight:400; }
+.scroll { overflow:auto; max-height:620px; }
+table { width:100%; border-collapse:collapse; font-size:12.5px; }
+th,td { padding:7px 9px; border-bottom:1px solid var(--border-ll); white-space:nowrap; text-align:left; }
+th { color:var(--sec); font-weight:500; background:var(--bg); position:sticky; top:0; z-index:2; }
+tbody tr:hover { background:#f5f9ff; }
+.tag { display:inline-block; padding:2px 7px; border-radius:3px; font-size:11px; border:1px solid transparent; }
+.tag.admin { color:#409eff; background:#ecf5ff; border-color:#d9ecff; }
+.tag.duty { color:#e6a23c; background:#fdf6ec; border-color:#faecd8; }
+.tag.comp_leave { color:#67c23a; background:#f0f9eb; border-color:#e1f3d8; }
+.tag.annual_leave { color:#8e44ad; background:#f6efff; border-color:#e1d0f5; }
+.empty { color:var(--sec); padding:28px 8px; text-align:center; }
+code { color:var(--brand); background:var(--soft); padding:1px 5px; border-radius:3px; }
+.foot { padding:10px 4px 2px; color:var(--sec); font-size:11px; line-height:1.8; }
+
+/* 周矩阵 */
+.week-table { font-size:12px; min-width:1180px; }
+.week-table th, .week-table td { padding:4px 5px; text-align:center; border:1px solid var(--border-ll); }
+.week-table th.day { background:#f0f7ff; color:var(--text); font-weight:600; }
+.week-table th.sub { background:var(--bg); color:var(--sec); font-weight:500; }
+.week-table th.staff-col, .week-table td.staff-col { position:sticky; left:0; z-index:3; text-align:left;
+  background:#fff; min-width:196px; box-shadow:1px 0 3px rgba(0,0,0,.05); }
+.week-table thead th.staff-col { z-index:5; background:#f0f7ff; }
+.week-table .who { font-weight:600; color:var(--text); display:block; }
+.week-table .his { color:var(--sec); font-size:11px; }
+.week-table .meta { color:var(--sec); font-size:10.5px; margin-left:6px; }
+.cell-btn { width:100%; height:26px; border:1px solid transparent; border-radius:3px; background:transparent;
+  color:var(--sec); cursor:pointer; font-size:11px; padding:0; }
+.cell-btn.admin { color:#409eff; background:#ecf5ff; border-color:#d9ecff; }
+.cell-btn.duty { color:#e6a23c; background:#fdf6ec; border-color:#faecd8; font-weight:600; }
+.cell-btn.comp_leave { color:#67c23a; background:#f0f9eb; border-color:#e1f3d8; }
+.cell-btn.annual_leave { color:#8e44ad; background:#f6efff; border-color:#e1d0f5; }
+.cell-btn:hover { border-color:var(--brand); }
+.cell-btn.manual { box-shadow:inset 0 -2px 0 var(--brand); }
+.weekend-col { background:#fafcff; }
+.week-table th.day.holiday-col { background:#fff1f0; color:#c0392b; }
+.week-table td.holiday-col { background:#fff7f6; }
+.week-table th.day.makeup-col { background:#fffbe6; color:#b8860b; }
+.week-table td.makeup-col { background:#fffdf5; }
+.holiday-badge { display:inline-block; margin-left:5px; padding:0 5px; border-radius:3px;
+  font-size:10px; font-weight:500; color:#fff; background:#f56c6c; vertical-align:middle; }
+.makeup-badge { display:inline-block; margin-left:5px; padding:0 5px; border-radius:3px;
+  font-size:10px; font-weight:500; color:#fff; background:#e6a23c; vertical-align:middle; }
+
+/* 弹窗 */
+.mask { display:none; position:fixed; inset:0; background:rgba(0,0,0,.35); z-index:9000; }
+.mask.show { display:flex; align-items:center; justify-content:center; }
+.dialog { background:#fff; border-radius:8px; width:440px; max-width:94vw; box-shadow:0 12px 40px rgba(0,0,0,.2); }
+.dialog h3 { margin:0; padding:14px 18px; border-bottom:1px solid var(--border-ll); font-size:15px; color:var(--text); }
+.dialog .body { padding:16px 18px; display:grid; gap:12px; }
+.dialog .row { display:flex; align-items:center; justify-content:space-between; gap:12px; }
+.dialog .row label { color:var(--reg); min-width:72px; }
+.dialog .row select, .dialog .row input { flex:1; }
+.dialog .foot-row { padding:12px 18px; border-top:1px solid var(--border-ll); display:flex; justify-content:flex-end; gap:8px; }
+.dialog .note { font-size:11px; color:var(--sec); background:var(--bg); padding:8px 10px; border-radius:4px; line-height:1.6; }
+.dialog.wide { width:640px; }
+.tl-filters { display:flex; align-items:center; gap:8px 14px; flex-wrap:wrap; padding:9px 11px;
+  background:#fafbfc; border:1px solid var(--border-l); border-radius:5px; }
+.tl-filters label { color:var(--reg); font-size:12px; display:flex; align-items:center; gap:6px; }
+.tl-filters select { height:28px; padding:0 7px; font-size:12px; }
+.tl-summary { font-size:12px; color:var(--reg); }
+.tl-summary b { color:var(--text); }
+.timeline { max-height:360px; overflow:auto; border:1px solid var(--border-l); border-radius:5px; }
+.tl-week { border-bottom:1px solid var(--border-ll); }
+.tl-week:last-child { border-bottom:0; }
+.tl-week-head { padding:6px 10px; background:#f0f7ff; color:var(--text); font-weight:600; font-size:12px;
+  position:sticky; top:0; z-index:1; display:flex; justify-content:space-between; }
+.tl-week-head .cnt { font-weight:400; color:var(--sec); font-size:11px; }
+.tl-row { display:flex; align-items:center; gap:10px; padding:5px 10px; font-size:12px; border-top:1px solid var(--border-ll); }
+.tl-row:hover { background:#f5f9ff; }
+.tl-row .d { width:82px; color:var(--text); }
+.tl-row .wd { width:74px; }
+.tl-row .wd.weekend { color:#e6a23c; font-weight:600; }
+.tl-row .kind { width:44px; }
+.tl-row .slot { flex:1; color:var(--sec); }
+.tag.t-duty { color:#e6a23c; background:#fdf6ec; border-color:#faecd8; }
+.tag.t-leave { color:#67c23a; background:#f0f9eb; border-color:#e1f3d8; }
+.msg { font-size:12px; min-height:18px; }
+.msg.ok { color:var(--success); } .msg.err { color:var(--danger); }
+@media (max-width:900px) { .page-wrap { padding:8px; } }
+</style>
+<!-- 风格增强层：参考 Motion Lab（橙色点缀 / 弹性缓动 / 按压反馈）+ libraries.dev 效果型交互灵感。
+     整块删除即可回滚；不改 HTML 结构、id、class 与 JS。高频 .cell-btn 只变色不位移，兼顾性能。 -->
+<style id="rehab-motion-layer">
+:root { --accent:#f45f30; --accent-soft:#fff3ee; --spring:cubic-bezier(.22,1.45,.36,1); }
+body { font-variant-numeric:tabular-nums; }
+:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+
+/* 统计卡：左侧双色条 + 轻微抬起（仅 7 张，性能可控） */
+.stat { transition:transform .3s var(--spring), border-color .2s; }
+.stat:hover { transform:translateY(-2px); border-color:#d8e3ef; }
+.stat::before { width:4px; background:linear-gradient(180deg,var(--accent) 0%,var(--brand) 100%); }
+
+/* 主 Tab：橙色指示条弹性滑入 */
+.tab { position:relative; transition:color .2s; }
+.tab.active { border-bottom-color:transparent; }
+.tab::after { content:""; position:absolute; bottom:-2px; left:50%; right:50%; height:2px;
+  background:var(--accent); border-radius:2px; transition:left .3s var(--spring), right .3s var(--spring); }
+.tab.active::after { left:14px; right:14px; }
+
+/* 文字按钮：弹性按压。排除数量最多的单元格按钮与 tab（避免成百上千元素参与动画） */
+button { transition:transform .28s var(--spring), background-color .18s, border-color .18s, color .18s; }
+button:not(.cell-btn):not(.tab):hover:not(:disabled) { transform:translateY(-1px); }
+button:not(.cell-btn):not(.tab):active:not(:disabled) { transform:scale(.97); }
+
+/* 周视图单元格：数量多，hover 只变背景/边框，绝不位移或阴影 */
+.cell-btn { transition:background-color .15s, border-color .15s; }
+.cell-btn:hover { border-color:var(--accent); background:var(--accent-soft); }
+.cell-btn.admin:hover { background:#d9ecff; }
+.cell-btn.duty:hover { background:#fde3c4; }
+.cell-btn.comp_leave:hover { background:#e1f3d8; }
+.cell-btn.annual_leave:hover { background:#f0e0fa; }
+
+/* 表格行：hover 底色过渡 */
+tbody tr { transition:background-color .15s; }
+
+/* 弹窗：弹性弹入（一次性，不循环） */
+.mask.show .dialog { animation:rehabDialogIn .4s var(--spring) both; }
+@keyframes rehabDialogIn { from { opacity:0; transform:translateY(14px) scale(.96); } to { opacity:1; transform:none; } }
+
+/* 电子文书入口：hover 橙色 */
+a[href="/rehab-patient-history"] { transition:color .2s; }
+a[href="/rehab-patient-history"]:hover { color:var(--accent); }
+
+/* 滚动条 */
+.scroll::-webkit-scrollbar { width:9px; height:9px; }
+.scroll::-webkit-scrollbar-thumb { background:#c9d3df; border-radius:6px; }
+.scroll::-webkit-scrollbar-thumb:hover { background:#aab8c8; }
+
+/* 无障碍 / 打印兜底 */
+@media (prefers-reduced-motion:reduce) {
+  * { animation-duration:.01ms!important; transition-duration:.01ms!important; animation-iteration-count:1!important; }
+}
+@media print {
+  * { animation:none!important; transition:none!important; box-shadow:none!important; transform:none!important; }
+}
+</style>
+</head>
+<body>
+<div class="page-wrap">
+
+  <div class="cards" id="cards"></div>
+
+  <section class="card tab-card">
+    <div class="op-bar">
+      <span class="op-label">当前操作人</span>
+      <select id="operator" class="op-select"></select>
+      <span class="hint" id="operatorHint"></span>
+      <a href="/rehab-patient-history" style="margin-left:auto;color:var(--brand)">康复记录 →</a>
+    </div>
+    <div class="tabbar" id="tabbar">
+      <button class="tab active" data-pane="pane-week">排班周视图</button>
+      <button class="tab" data-pane="pane-duty">值班与调休</button>
+    </div>
+
+    <!-- 排班周视图 -->
+    <div class="pane active" id="pane-week">
+      <div class="filter-bar">
+        <label class="ctrl">周起 <input id="start" type="date"></label>
+        <label class="ctrl">周止 <input id="end" type="date"></label>
+        <label class="ctrl">科室 <select id="dept"><option value="">全部</option><option value="12496">一部</option><option value="12497">二部</option></select></label>
+        <label class="ctrl">岗位 <select id="role"><option value="">全部</option><option value="therapist">治疗师</option><option value="assessor">评估师</option></select></label>
+        <label class="ctrl">姓名 <input id="name" placeholder="姓名搜索"></label>
+        <button id="query">查询</button>
+        <button id="prev" class="ghost">上一周</button>
+        <button id="next" class="ghost">下一周</button>
+        <button id="thisweek" class="ghost">本周</button>
+        <button id="copyWeek" class="ghost">拷贝上周</button>
+        <span class="spacer"></span>
+        <span class="status" id="status">未连接</span>
+      </div>
+      <div class="pane-body">
+        <h2 class="pane-head"><span class="bar"></span>一周排班 <span class="hint" id="weekHint"></span>
+          <span class="spacer"></span><span class="hint">点击单元格可修改/新增；蓝色下边线为人工维护</span>
+        </h2>
+        <div class="scroll"><table class="week-table" id="weekTable"><thead></thead><tbody></tbody></table></div>
+      </div>
+    </div>
+
+    <!-- 值班与调休 -->
+    <div class="pane" id="pane-duty">
+      <div class="filter-bar">
+        <label class="ctrl">科室 <select id="dDept"><option value="">全部</option><option value="12496">一部</option><option value="12497">二部</option></select></label>
+        <label class="ctrl">岗位 <select id="dRole"><option value="">全部</option><option value="therapist">治疗师</option><option value="assessor">评估师</option></select></label>
+        <label class="ctrl">姓名/HIS <input id="dName" placeholder="搜索姓名或 HIS 账号"></label>
+        <button id="dQuery" class="ghost mini">筛选</button>
+      </div>
+      <div class="pane-body">
+        <h2 class="pane-head"><span class="bar"></span>值班与调休 <span class="hint" id="dutyHint"></span>
+          <span class="spacer"></span><span class="hint">点「明细」查看某人值班/调休时间线</span>
+        </h2>
+        <div class="scroll"><table id="dutyTable"><thead><tr>
+          <th>科室</th><th>姓名</th><th>HIS</th><th>岗位</th><th>值班半天</th><th>获得</th><th>已用</th><th>剩余</th><th>明细</th>
+        </tr></thead><tbody></tbody></table></div>
+        <div class="rp-pager" id="dutyPager"></div>
+      </div>
+    </div>
+
+  </section>
+
+  <div class="foot">
+    康复排班系统. 人工改值班会联动调休台账；历史回填按日期区间重建，不覆盖人工行。
+  </div>
+</div>
+
+<!-- 排班编辑弹窗 -->
+<div class="mask" id="maskCell">
+  <div class="dialog">
+    <h3 id="cellTitle">修改排班</h3>
+    <div class="body">
+      <div class="row"><label>人员</label><input id="cellStaffFilter" placeholder="输入姓名 / HIS / 科室过滤" style="flex:1"></div>
+      <div class="row"><label>选择</label><select id="cellStaff" style="flex:1"></select></div>
+      <div class="row"><label>日期</label><input id="cellDate" type="date"></div>
+      <div class="row"><label>时段</label><select id="cellSlot"><option value="AM">上午 AM</option><option value="PM">下午 PM</option></select></div>
+      <div class="row"><label>班次</label><select id="cellType">
+        <option value="admin">行政班</option><option value="duty">值班</option><option value="comp_leave">调休</option><option value="annual_leave">年假</option>
+      </select></div>
+      <div class="note">改成值班会产生调休额度，次日起 1 个自然月内有效且不跨年；删除值班会回收额度并恢复被占用的行政班，删除调休会把半天额度退回来源值班。年假不产生也不占用调休。改名/改日期/改时段会先删除原单元格再写入新单元格。</div>
+      <div class="msg" id="cellMsg"></div>
+    </div>
+    <div class="foot-row">
+      <button class="danger" id="cellDelete" style="margin-right:auto">删除排班</button>
+      <button class="ghost" id="cellCancel">取消</button>
+      <button id="cellSave">确认保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 值班/调休时间线弹窗 -->
+<div class="mask" id="maskDuty">
+  <div class="dialog wide">
+    <h3 id="dutyDetailTitle">值班与调休明细</h3>
+    <div class="body">
+      <div class="note">值班产生调休额度，次日起 1 个自然月内休完、跨年清零。下方按周分组、由近到远（时间倒序），橙色=值班、绿色=调休；周六/周日/节假日标注。</div>
+      <div class="tl-filters">
+        <label>类型 <select id="tlKind"><option value="all">全部</option><option value="duty">仅值班</option><option value="comp_leave">仅调休</option></select></label>
+        <label>日期 <select id="tlDay"><option value="all">全部</option><option value="rest">仅休息日</option><option value="holiday">仅节假日</option><option value="workday">仅工作日</option></select></label>
+        <label>年份 <select id="tlYear"><option value="all">全部</option><option value="2025">2025</option><option value="2026">2026</option></select></label>
+        <button class="ghost mini" id="tlReset">重置</button>
+        <span class="spacer"></span>
+        <span class="tl-summary" id="tlSummary"></span>
+      </div>
+      <div class="msg" id="dutyDetailMsg"></div>
+      <div class="timeline" id="tlList"></div>
+      <div style="text-align:center"><button class="ghost mini" id="tlMore" style="display:none">加载更多</button></div>
+    </div>
+    <div class="foot-row">
+      <button class="ghost" id="dutyDetailClose">关闭</button>
+    </div>
+  </div>
+</div>
+
+<!-- 通用确认弹框：替代浏览器原生 confirm/prompt/alert -->
+<div class="mask" id="maskConfirm">
+  <div class="dialog" style="width:400px">
+    <h3 id="confirmTitle">操作确认</h3>
+    <div class="body"><div class="note" id="confirmMsg" style="white-space:pre-wrap"></div></div>
+    <div class="foot-row">
+      <button class="ghost" id="confirmCancel">取消</button>
+      <button id="confirmOk">确定</button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  // 页面内确认弹框：替代浏览器原生 confirm/prompt/alert，不再出现浏览器弹框。
+  var _confirmResolve = null;
+  function askConfirm(message, title) {
+    var mask = document.getElementById('maskConfirm');
+    document.getElementById('confirmTitle').textContent = title || '操作确认';
+    document.getElementById('confirmMsg').textContent = message || '';
+    mask.classList.add('show');
+    return new Promise(function (resolve) { _confirmResolve = resolve; });
+  }
+  function closeConfirm(result) {
+    var mask = document.getElementById('maskConfirm');
+    if (!mask.classList.contains('show')) return;
+    mask.classList.remove('show');
+    var resolve = _confirmResolve; _confirmResolve = null;
+    if (resolve) resolve(!!result);
+  }
+  document.getElementById('confirmCancel').addEventListener('click', function () { closeConfirm(false); });
+  document.getElementById('confirmOk').addEventListener('click', function () { closeConfirm(true); });
+  document.getElementById('maskConfirm').addEventListener('click', function (e) {
+    if (e.target === document.getElementById('maskConfirm')) closeConfirm(false);
+  });
+  document.addEventListener('keydown', function (e) {
+    if (!document.getElementById('maskConfirm').classList.contains('show')) return;
+    if (e.key === 'Escape') { e.preventDefault(); closeConfirm(false); }
+    else if (e.key === 'Enter') { e.preventDefault(); closeConfirm(true); }
+  });
+  // 全局兜底：遗留/后续代码若调到原生弹框，也一律走页面内弹框（返回 Promise，需 await）。
+  window.alert = function (msg) { return askConfirm(String(msg == null ? '' : msg), '提示'); };
+  window.confirm = function (msg) { return askConfirm(String(msg == null ? '' : msg), '确认'); };
+  window.prompt = function () { return Promise.resolve(null); };
+  var DEPT = { '12496': '康复治疗一部', '12497': '康复治疗二部' };
+  var ROLE = { therapist: '治疗师', assessor: '评估师' };
+  var TYPE = { admin: '行政班', duty: '值班', comp_leave: '调休', annual_leave: '年假' };
+  var SHORT = { admin: '行', duty: '值', comp_leave: '休', annual_leave: '假' };
+  var WD = ['日','一','二','三','四','五','六'];
+  var ids = ['start','end','dept','role','name','query','prev','next','thisweek','status','cards',
+    'weekTable','weekHint',
+    'dDept','dRole','dName','dQuery','dutyTable','dutyHint','tabbar','maskCell','cellTitle','cellStaff',
+    'cellDate','cellSlot','cellType','cellMsg','cellCancel','cellSave','cellDelete','cellStaffFilter','maskDuty','dutyDetailTitle',
+    'dutyDetailMsg','dutyDetailClose','tlKind','tlDay','tlYear','tlReset','tlSummary','tlList','tlMore',
+    'operator','operatorHint','copyWeek'];
+  var els = {};
+  ids.forEach(function (id) { els[id] = document.getElementById(id); });
+  var state = { week: null, staff: [], credits: [], editing: null, staffMode: null, ledger: null,
+    holidayMap: {}, cellSelected: null, admins: [], isSuper: false,
+    staticLoaded: false, adminsDirty: true, creditsDirty: false, ledgerCache: {} };
+  // 日期 -> { day_type, holiday_name }，来自 rehab_calendar 例外日；节假名的权威源
+  function buildHolidayMap(rows) {
+    var m = {};
+    (rows || []).forEach(function (r) { m[r.cal_date] = { day_type: r.day_type, holiday_name: r.holiday_name || '' }; });
+    return m;
+  }
+
+  function iso(d) {
+    return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  }
+  function parse(s) { return new Date(s + 'T00:00:00'); }
+  function weekday(s) { var d = parse(s); return isNaN(d.getTime()) ? '' : '周' + WD[d.getDay()]; }
+  function esc(t) {
+    return String(t === null || t === undefined ? '' : t).replace(/[&<>"]/g, function (c) {
+      return { '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c];
+    });
+  }
+  function status(text, kind) {
+    els.status.textContent = text;
+    els.status.className = 'status' + (kind ? ' ' + kind : '');
+  }
+  async function api(path, params, body) {
+    var url = path;
+    var opt = { cache: 'no-store' };
+    if (body) {
+      body.confirm = true;
+      // 统一注入当前操作人；将来 OA 嵌入只需把下拉换成 OA 传入的 user_name。
+      body.operator = (els.operator && els.operator.value) || '刘春敏';
+      opt.method = 'POST';
+      opt.headers = { 'Content-Type': 'application/json' };
+      opt.body = JSON.stringify(body);
+    } else if (params) {
+      var q = new URLSearchParams(params).toString();
+      if (q) url += '?' + q;
+    }
+    var resp = await fetch(url, opt);
+    if (resp.status === 404) throw new Error('接口不存在，请确认 GYL_FEATURE_REHAB=true 且已重启 gylapi');
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    var out = await resp.json();
+    if (out.code !== 20000) throw new Error(out.res || '接口返回失败');
+    if (opt.method === 'POST') {
+      // 写操作统一打脏：下次用到相关数据时才重新拉，避免整页重复请求。
+      state.creditsDirty = true;
+      state.adminsDirty = true;
+      state.ledgerCache = {};
+    }
+    return out.data || {};
+  }
+  function findStaff(id) {
+    for (var i = 0; i < state.staff.length; i++) {
+      if (String(state.staff[i].staff_id) === String(id)) return state.staff[i];
+    }
+    return null;
+  }
+
+  function renderCards(week, credits) {
+    var rows = week.rows || [];
+    var counts = { admin: 0, duty: 0, comp_leave: 0, annual_leave: 0 };
+    rows.forEach(function (r) { if (counts[r.slot_type] !== undefined) counts[r.slot_type]++; });
+    var manual = rows.filter(function (r) { return r.source === 'manual'; }).length;
+    var unused = credits.filter(function (c) { return c.remaining_half_days > 0; }).length;
+    var cells = [
+      ['排班人数', (week.staff || []).length, '当前筛选范围'],
+      ['行政班', counts.admin, '半天为单位'],
+      ['值班', counts.duty, '周末与节假日'],
+      ['调休', counts.comp_leave, '替换行政班'],
+      ['年假', counts.annual_leave, '按人配置，不占调休'],
+      ['人工维护', manual, '蓝色下边线标识'],
+      ['未用完调休', unused, '笔额度']
+    ];
+    els.cards.innerHTML = cells.map(function (c) {
+      return '<div class="card stat"><div class="label">' + esc(c[0]) + '</div><div class="value">' +
+        esc(c[1]) + '</div><div class="sub">' + esc(c[2]) + '</div></div>';
+    }).join('');
+  }
+
+  function renderWeek(week) {
+    state.week = week;
+    var days = week.days || [], slots = week.slots || ['AM','PM'], staff = week.staff || [];
+    var map = {};
+    (week.rows || []).forEach(function (r) { map[r.staff_id + '|' + r.cal_date + '|' + r.slot] = r; });
+    // 合并 week 区间例外日与全年缓存，翻周也能标记
+    var exMap = {};
+    (week.exceptions || []).forEach(function (r) {
+      exMap[r.cal_date] = { day_type: r.day_type, holiday_name: r.holiday_name || '' };
+    });
+    function dayMark(d) {
+      var ex = exMap[d] || state.holidayMap[d] || {};
+      var wd = parse(d).getDay();
+      if (ex.day_type === 'holiday') {
+        return { cls: ' holiday-col', badge: '<span class="holiday-badge">' +
+          esc(ex.holiday_name || '节假日') + '</span>' };
+      }
+      if (ex.day_type === 'makeup_workday') {
+        return { cls: ' makeup-col', badge: '<span class="makeup-badge">补班</span>' };
+      }
+      if (wd === 0 || wd === 6) return { cls: ' weekend-col', badge: '' };
+      return { cls: '', badge: '' };
+    }
+    var head1 = '<tr><th class="staff-col" rowspan="2">姓名 / HIS</th>';
+    var head2 = '<tr>';
+    days.forEach(function (d) {
+      var m = dayMark(d);
+      head1 += '<th class="day' + m.cls + '" colspan="' + slots.length + '">' +
+        esc(d) + ' ' + weekday(d) + m.badge + '</th>';
+      slots.forEach(function (s) {
+        head2 += '<th class="sub' + m.cls + '">' +
+          (s === 'AM' ? '上午' : '下午') + '</th>';
+      });
+    });
+    els.weekTable.tHead.innerHTML = head1 + '</tr>' + head2 + '</tr>';
+    if (!staff.length) {
+      els.weekTable.tBodies[0].innerHTML = '<tr><td class="empty" colspan="' + (1 + days.length * slots.length) +
+        '">无人员数据，请检查筛选条件或先导入名单</td></tr>';
+      els.weekHint.textContent = '';
+      return;
+    }
+    var html = '';
+    staff.forEach(function (p) {
+      html += '<tr><td class="staff-col"><span class="who">' + esc(p.staff_name) + '</span>' +
+        '<span class="his">' + esc(p.his_account || '') + '</span>' +
+        '<span class="meta">' + esc(DEPT[p.dept_code] || p.dept_code || '') + ' · ' +
+        esc(ROLE[p.role] || p.role || '') + '</span></td>';
+      days.forEach(function (d) {
+        var m = dayMark(d);
+        var cls = m.cls;
+        slots.forEach(function (s) {
+          var r = map[p.staff_id + '|' + d + '|' + s];
+          var type = r ? r.slot_type : '';
+          var label = type ? SHORT[type] : '·';
+          var css = 'cell-btn' + (type ? ' ' + type : '') + (r && r.source === 'manual' ? ' manual' : '');
+          var hdr = (r && r.holiday_name) || (state.holidayMap[d] || {}).holiday_name || '';
+          var title = (type ? TYPE[type] : '空') + (hdr ? ' · ' + hdr : '');
+          html += '<td class="' + cls.trim() + '"><button class="' + css + '" data-staff="' + p.staff_id +
+            '" data-date="' + d + '" data-slot="' + s + '" data-type="' + type + '" title="' +
+            esc(title) + '">' + label + '</button></td>';
+        });
+      });
+      html += '</tr>';
+    });
+    els.weekTable.tBodies[0].innerHTML = html;
+    els.weekHint.textContent = staff.length + ' 人 × ' + days.length + ' 天 × ' + slots.length +
+      ' 时段，共 ' + (week.rows || []).length + ' 条排班';
+    Array.prototype.forEach.call(els.weekTable.tBodies[0].querySelectorAll('button.cell-btn'), function (b) {
+      b.addEventListener('click', function () { openCellEditor(b); });
+    });
+  }
+
+  // 人员名单：按本 Tab 的科室 / 岗位 / 姓名(HIS) 过滤
+  // 人员数据缓存（名单管理已迁至康复主数据页；此处只保留周视图/单元格编辑所需的数据）
+  function renderStaff(rows) { state.staff = rows || []; }
+
+  // 值班与调休：按本 Tab 的科室 / 岗位 / 姓名(HIS) 过滤
+  function renderDuty(credits, rows) {
+    var dd = els.dDept.value, dr = els.dRole.value;
+    var kw = (els.dName.value || '').trim().toLowerCase();
+    var agg = {};
+    credits.forEach(function (c) {
+      if (!agg[c.staff_id]) agg[c.staff_id] = { dept: c.dept_code, role: c.role, duty: 0, earned: 0, used: 0, left: 0 };
+      agg[c.staff_id].earned += c.earned_half_days;
+      agg[c.staff_id].left += c.remaining_half_days;
+      agg[c.staff_id].used += c.earned_half_days - c.remaining_half_days;
+    });
+    (rows || []).forEach(function (r) {
+      if (r.slot_type !== 'duty') return;
+      if (!agg[r.staff_id]) agg[r.staff_id] = { dept: r.dept_code, role: r.role, duty: 0, earned: 0, used: 0, left: 0 };
+      agg[r.staff_id].duty++;
+    });
+    var list = Object.keys(agg).map(function (k) {
+      var p = findStaff(k) || {};
+      return { staff_id: k, dept: agg[k].dept, name: p.staff_name || k, his: p.his_account || '', role: agg[k].role,
+               duty: agg[k].duty, earned: agg[k].earned, used: agg[k].used, left: agg[k].left };
+    }).filter(function (r) {
+      if (dd && r.dept !== dd) return false;
+      if (dr && r.role !== dr) return false;
+      if (kw && String(r.name).toLowerCase().indexOf(kw) < 0 &&
+          String(r.his).toLowerCase().indexOf(kw) < 0) return false;
+      return true;
+    }).sort(function (a, b) { return b.duty - a.duty || a.name.localeCompare(b.name, 'zh'); });
+    els.dutyHint.textContent = list.length + ' 人有值班记录';
+    if (!list.length) {
+      els.dutyTable.tBodies[0].innerHTML = '<tr><td colspan="9" class="empty">无匹配的值班记录</td></tr>';
+      var dp = document.getElementById('dutyPager'); if (dp) dp.innerHTML = '';
+      return;
+    }
+    var dutyRender = function (r) {
+      return '<tr><td>' + esc(DEPT[r.dept] || r.dept) + '</td><td>' + esc(r.name) + '</td><td>' +
+        esc(r.his) + '</td><td>' + esc(ROLE[r.role] || r.role) + '</td><td>' + r.duty + '</td><td>' +
+        r.earned + '</td><td>' + r.used + '</td><td>' + r.left + '</td><td>' +
+        '<button class="mini ghost slot-detail" data-id="' + esc(r.staff_id) + '">查看明细</button></td></tr>';
+    };
+    if (window.RehabPager) {
+      if (window._dutyPager) window._dutyPager.setRows(list);
+      else window._dutyPager = window.RehabPager.create({ mount: els.dutyTable.tBodies[0], pager: 'dutyPager',
+        rows: list, render: dutyRender, empty: '<tr><td colspan="9" class="empty">无匹配的值班记录</td></tr>' });
+    } else {
+      els.dutyTable.tBodies[0].innerHTML = list.slice(0, 400).map(dutyRender).join('');
+    }
+  }
+  // 值班表明细按钮事件委托（翻页后仍有效，只绑一次）
+  if (!els.dutyTable._delegated) {
+    els.dutyTable._delegated = true;
+    els.dutyTable.addEventListener('click', function (e) {
+      var b = e.target.closest ? e.target.closest('button.slot-detail') : null; if (!b) return;
+      openLedger(b.getAttribute('data-id'));
+    });
+  }
+
+  // 值班+调休合并时间线：一次拉全两类，按周分组，支持筛选与分批加载
+  var WEEK_PAGE = 12;
+  function mondayOf(s) {
+    var d = parse(s);
+    var offset = (d.getDay() + 6) % 7;
+    d.setDate(d.getDate() - offset);
+    return iso(d);
+  }
+  function dayNature(r) {
+    var wd = parse(r.cal_date).getDay();
+    if (r.holiday) return 'holiday';
+    if (wd === 0 || wd === 6) return 'rest';
+    return 'workday';
+  }
+  // credit_key -> 台账行（含来源日节假日名）
+  function creditMap() {
+    var m = {};
+    state.credits.forEach(function (c) {
+      if (c.credit_key) m[c.credit_key] = c;
+    });
+    return m;
+  }
+  async function openLedger(staffId) {
+    var p = findStaff(staffId) || {};
+    els.dutyDetailTitle.textContent = '值班与调休明细 · ' + (p.staff_name || staffId);
+    els.dutyDetailMsg.textContent = '加载中…';
+    els.dutyDetailMsg.className = 'msg';
+    els.tlList.innerHTML = '';
+    els.tlSummary.textContent = '';
+    els.tlMore.style.display = 'none';
+    els.maskDuty.classList.add('show');
+    // 同一人重复查看直接走缓存；写操作后 api() 会清空缓存。
+    if (state.ledgerCache[staffId]) {
+      state.ledger = state.ledgerCache[staffId];
+      els.dutyDetailMsg.textContent = '';
+      els.tlSummary.textContent = '';
+      renderLedger();
+      return;
+    }
+    try {
+      var query = { start_date: '2025-01-01', end_date: '2027-01-03', staff_id: staffId, limit: 20000 };
+      var results = await Promise.all([
+        api('/rehab/schedule', Object.assign({}, query, { slot_type: 'duty' })),
+        api('/rehab/schedule', Object.assign({}, query, { slot_type: 'comp_leave' }))
+      ]);
+      var credits = creditMap();
+      var rows = (results[0].rows || []).concat(results[1].rows || []).map(function (r) {
+        // 节假日名优先取排班行；调休行本身在普通工作日，来源节的节日名从台账补。
+        var holiday = r.holiday_name || '';
+        var src = r.credit_key ? credits[r.credit_key] : null;
+        if (!holiday && src && src.holiday_name) holiday = src.holiday_name;
+        var cal = state.holidayMap[r.cal_date] || {};
+        if (!holiday && cal.holiday_name) holiday = cal.holiday_name;
+        var item = { date: r.cal_date, slot: r.slot, kind: r.slot_type, holiday: holiday,
+                     week: mondayOf(r.cal_date) };
+        item.nature = dayNature(item);
+        return item;
+      }).sort(function (a, b) {
+        return b.date.localeCompare(a.date) || b.slot.localeCompare(a.slot);
+      });
+      state.ledger = { staff_id: staffId, rows: rows, shown: WEEK_PAGE };
+      state.ledgerCache[staffId] = state.ledger;
+      els.dutyDetailMsg.textContent = '';
+      renderLedger();
+    } catch (err) {
+      els.dutyDetailMsg.className = 'msg err';
+      els.dutyDetailMsg.textContent = err.message || String(err);
+    }
+  }
+  function renderLedger() {
+    if (!state.ledger) return;
+    var kind = els.tlKind.value, day = els.tlDay.value, year = els.tlYear.value;
+    var rows = state.ledger.rows.filter(function (r) {
+      if (kind !== 'all' && r.kind !== kind) return false;
+      if (day === 'rest' && r.nature !== 'rest') return false;
+      if (day === 'holiday' && r.nature !== 'holiday') return false;
+      if (day === 'workday' && r.nature !== 'workday') return false;
+      if (year !== 'all' && r.date.slice(0, 4) !== year) return false;
+      return true;
+    });
+    var dutyN = rows.filter(function (r) { return r.kind === 'duty'; }).length;
+    var leaveN = rows.length - dutyN;
+    els.tlSummary.innerHTML = '共 <b>' + rows.length + '</b> 个半天 · 值班 <b>' + dutyN +
+      '</b> · 调休 <b>' + leaveN + '</b>';
+    var weeks = {};
+    rows.forEach(function (r) { (weeks[r.week] = weeks[r.week] || []).push(r); });
+    var keys = Object.keys(weeks).sort().reverse();
+    var limited = keys.slice(0, state.ledger.shown);
+    if (!keys.length) {
+      els.tlList.innerHTML = '<div class="empty">当前筛选条件下无记录</div>';
+      els.tlMore.style.display = 'none';
+      return;
+    }
+    els.tlList.innerHTML = limited.map(function (w) {
+      var wr = weeks[w];
+      var sun = parse(w); sun.setDate(sun.getDate() + 6);
+      var dN = wr.filter(function (r) { return r.kind === 'duty'; }).length;
+      var lN = wr.length - dN;
+      var body = wr.map(function (r) {
+        var weekend = (r.nature === 'rest' || r.nature === 'holiday');
+        var slotText = r.slot === 'AM' ? '上午 AM' : '下午 PM';
+        var tag = r.kind === 'duty' ? '<span class="tag t-duty">值班</span>' :
+          '<span class="tag t-leave">调休</span>';
+        var extra = r.holiday ? ' · ' + esc(r.holiday) + (r.kind === 'comp_leave' ? ' 调休' : ' 值班') :
+          (weekend ? ' · 休息日' : '');
+        return '<div class="tl-row"><span class="d">' + esc(r.date) + '</span>' +
+          '<span class="wd' + (weekend ? ' weekend' : '') + '">' + weekday(r.date) + '</span>' +
+          '<span class="kind">' + tag + '</span>' +
+          '<span class="slot">' + slotText + esc(extra) + '</span></div>';
+      }).join('');
+      return '<div class="tl-week"><div class="tl-week-head"><span>' + esc(w) + ' ~ ' + esc(iso(sun)) +
+        '</span><span class="cnt">值班 ' + dN + ' · 调休 ' + lN + '</span></div>' + body + '</div>';
+    }).join('');
+    els.tlMore.style.display = keys.length > state.ledger.shown ? '' : 'none';
+    els.tlMore.textContent = '加载更多（还有 ' + (keys.length - state.ledger.shown) + ' 周）';
+  }
+  function closeDutyDetail() { els.maskDuty.classList.remove('show'); state.ledger = null; }
+
+  // ---- 当前操作人 / 管理员 ----
+  function currentOperator() { return (els.operator && els.operator.value) || '刘春敏'; }
+  function renderOperator() {
+    var cur = currentOperator();
+    var special = String(cur).toLowerCase() === 'admin';
+    if (!special && state.admins.length &&
+        !state.admins.some(function (a) { return a.admin_name === cur; })) cur = '刘春敏';
+    var list = state.admins.length ? state.admins.slice() : [{ admin_name: '刘春敏', is_super: 1 }];
+    // admin 是 OA 通用账号，不入库也拥有全部权限。
+    if (!list.some(function (a) { return String(a.admin_name).toLowerCase() === 'admin'; })) {
+      list.push({ admin_name: 'admin', his_account: '', is_super: 1 });
+    }
+    els.operator.innerHTML = list.map(function (a) {
+      return '<option value="' + esc(a.admin_name) + '"' + (a.admin_name === cur ? ' selected' : '') + '>' +
+        esc(a.admin_name) + (a.his_account ? '（' + esc(a.his_account) + '）' : '') +
+        (Number(a.is_super) === 1 ? '（超级管理员）' : '') + '</option>';
+    }).join('');
+    var me = null;
+    state.admins.forEach(function (a) { if (a.admin_name === cur) me = a; });
+    state.isSuper = special || !!(me && Number(me.is_super) === 1);
+    els.operatorHint.textContent = state.isSuper
+      ? '超级管理员：可修改排班与数据（管理员增删请在康复主数据页操作）'
+      : '管理员：可修改排班与数据（管理员增删请在康复主数据页操作）';
+  }
+  // 人员 / 日历例外 / 管理员是低频数据：只加载一次，切周和筛选不再重复请求。
+  async function loadStatic() {
+    if (state.staticLoaded) return;
+    var results = await Promise.all([
+      api('/rehab/staff', {}),
+      api('/rehab/calendar', { start_date: '2025-01-01', end_date: '2027-01-03' }),
+      api('/rehab/admins', {})
+    ]);
+    renderStaff(results[0].rows || []);
+    state.holidayMap = buildHolidayMap(results[1].rows);
+    state.admins = results[2].rows || [];
+    state.staticLoaded = true;
+    state.adminsDirty = false;
+    renderOperator();
+  }
+
+  async function load() {
+    var start = els.start.value, end = els.end.value;
+    if (!start || !end) { status('请选择起止日期', 'err'); return; }
+    status('加载中…');
+    try {
+      await loadStatic();
+      var params = { start_date: start, end_date: end, dept_code: els.dept.value,
+        role: els.role.value, name: els.name.value || '' };
+      // 调休台账只在写操作后变化，其余切周只拉当周排班。
+      var needCredits = state.creditsDirty || !state.credits.length;
+      var results = await Promise.all(needCredits
+        ? [api('/rehab/schedule/week', params), api('/rehab/comp-credits', {})]
+        : [api('/rehab/schedule/week', params)]);
+      var week = results[0];
+      if (needCredits) { state.credits = results[1].rows || []; state.creditsDirty = false; }
+      renderWeek(week);
+      renderCards(week, state.credits);
+      renderDuty(state.credits, (week.rows || []));
+      status('已连接 · ' + start + ' 至 ' + end, 'ok');
+    } catch (err) {
+      status(err.message || String(err), 'err');
+    }
+  }
+
+  // ---- 排班单元格编辑 ----
+  // 人员下拉按姓名 / HIS / 岗位 / 科室过滤；始终保留已选中的人，避免过滤后丢失当前值
+  function renderCellStaffOptions() {
+    var kw = (els.cellStaffFilter.value || '').trim().toLowerCase();
+    var list = state.staff.filter(function (p) {
+      if (!kw) return true;
+      var deptText = DEPT[p.dept_code] || p.dept_code || '';
+      return String(p.staff_name).toLowerCase().indexOf(kw) >= 0 ||
+        String(p.his_account || '').toLowerCase().indexOf(kw) >= 0 ||
+        String(ROLE[p.role] || p.role).toLowerCase().indexOf(kw) >= 0 ||
+        String(deptText).toLowerCase().indexOf(kw) >= 0;
+    });
+    var selected = state.cellSelected;
+    var hasSelected = list.some(function (p) { return String(p.staff_id) === String(selected); });
+    var html = list.map(function (p) {
+      return '<option value="' + p.staff_id + '"' + (String(p.staff_id) === String(selected) ? ' selected' : '') +
+        '>' + esc(p.staff_name) + ' · ' + esc(p.his_account || '') + ' · ' +
+        esc(DEPT[p.dept_code] || p.dept_code || '') + ' · ' + esc(ROLE[p.role] || p.role) + '</option>';
+    }).join('');
+    if (!hasSelected && kw) {
+      // 当前选中人被过滤掉时，补一条置顶保留，防止保存时误选他人
+      var cur = findStaff(selected);
+      if (cur) html = '<option value="' + cur.staff_id + '" selected>' + esc(cur.staff_name) +
+        ' · ' + esc(cur.his_account || '') + ' · ' + esc(DEPT[cur.dept_code] || '') +
+        ' · ' + esc(ROLE[cur.role] || cur.role) + '</option>' + html;
+    }
+    els.cellStaff.innerHTML = html || '<option value="">无匹配人员</option>';
+  }
+  function openCellEditor(btn) {
+    if (!state.staff.length) { status('请先加载人员名单', 'err'); return; }
+    var id = btn.getAttribute('data-staff');
+    state.editing = { staff_id: id, date: btn.getAttribute('data-date'),
+      slot: btn.getAttribute('data-slot'), type: btn.getAttribute('data-type'),
+      isNew: !btn.getAttribute('data-type') };
+    els.cellTitle.textContent = state.editing.isNew ? '新增排班' : '修改排班 · ' +
+      ((findStaff(id) || {}).staff_name || id);
+    els.cellDelete.style.display = state.editing.isNew ? 'none' : '';
+    state.cellSelected = String(id);
+    els.cellStaffFilter.value = '';
+    renderCellStaffOptions();
+    els.cellDate.value = state.editing.date;
+    els.cellSlot.value = state.editing.slot;
+    els.cellType.value = state.editing.type || 'admin';
+    els.cellMsg.textContent = '';
+    els.maskCell.classList.add('show');
+  }
+  function closeCell() { els.maskCell.classList.remove('show'); state.editing = null; }
+  async function saveCell() {
+    var e = state.editing;
+    if (!e) return;
+    var staffId = parseInt(els.cellStaff.value, 10);
+    var target = { cal_date: els.cellDate.value, slot: els.cellSlot.value,
+      staff_id: staffId, type: els.cellType.value };
+    var person = findStaff(staffId), oldPerson = findStaff(e.staff_id);
+    if (!target.cal_date) { els.cellMsg.className = 'msg err'; els.cellMsg.textContent = '请选择日期'; return; }
+    if (!person) { els.cellMsg.className = 'msg err'; els.cellMsg.textContent = '人员不存在'; return; }
+    els.cellSave.disabled = true;
+    els.cellMsg.className = 'msg'; els.cellMsg.textContent = '保存中…';
+    try {
+      var moved = String(staffId) !== String(e.staff_id) || target.cal_date !== e.date || target.slot !== e.slot;
+      if (!e.isNew && moved) {
+        var op = oldPerson || person;
+        await api('/rehab/schedule/cell', null, {
+          action: 'delete', cal_date: e.date, slot: e.slot,
+          staff_id: parseInt(e.staff_id, 10), dept_code: op.dept_code, role: op.role
+        });
+      }
+      var res = await api('/rehab/schedule/cell', null, {
+        action: 'upsert',
+        cal_date: target.cal_date, slot: target.slot, staff_id: staffId,
+        dept_code: person.dept_code, role: person.role,
+        slot_type: target.type
+      });
+      els.cellMsg.className = 'msg ok';
+      els.cellMsg.textContent = '已保存' + (res.credit && res.credit.active ?
+        '；调休 ' + res.credit.earned + ' 半天，已消费 ' + res.credit.consumed : '');
+      await load();
+      setTimeout(closeCell, 500);
+    } catch (err) {
+      els.cellMsg.className = 'msg err';
+      els.cellMsg.textContent = err.message || String(err);
+    } finally { els.cellSave.disabled = false; }
+  }
+  async function deleteCell() {
+    var e = state.editing;
+    if (!e || e.isNew) return;
+    var person = findStaff(e.staff_id);
+    if (!person) { els.cellMsg.className = 'msg err'; els.cellMsg.textContent = '人员不存在'; return; }
+    var when = e.date + ' ' + (e.slot === 'AM' ? '上午' : '下午');
+    if (!await askConfirm('确认删除 ' + when + ' ' + (person.staff_name || '') +
+        ' 的排班？会同步回收调休额度。', '删除排班')) return;
+    els.cellDelete.disabled = true;
+    els.cellMsg.className = 'msg'; els.cellMsg.textContent = '删除中…';
+    try {
+      var res = await api('/rehab/schedule/cell', null, {
+        action: 'delete', cal_date: e.date, slot: e.slot,
+        staff_id: parseInt(e.staff_id, 10),
+        dept_code: person.dept_code, role: person.role
+      });
+      var parts = ['已删除 ' + when];
+      if (res.refunded) parts.push('退回调休 0.5 天');
+      if (res.credit && res.credit.consumed) parts.push('回收已消费 ' + res.credit.consumed + ' 半天');
+      els.cellMsg.className = 'msg ok';
+      els.cellMsg.textContent = parts.join('；');
+      await load();
+      setTimeout(closeCell, 500);
+    } catch (err) {
+      els.cellMsg.className = 'msg err';
+      els.cellMsg.textContent = err.message || String(err);
+    } finally { els.cellDelete.disabled = false; }
+  }
+
+  function shiftWeek(delta) {
+    var s = parse(els.start.value), e = parse(els.end.value);
+    s.setDate(s.getDate() + 7 * delta); e.setDate(e.getDate() + 7 * delta);
+    els.start.value = iso(s); els.end.value = iso(e); load();
+  }
+
+  Array.prototype.forEach.call(document.querySelectorAll('#tabbar .tab'), function (tab) {
+    tab.addEventListener('click', function () {
+      Array.prototype.forEach.call(document.querySelectorAll('#tabbar .tab'), function (t) { t.classList.remove('active'); });
+      Array.prototype.forEach.call(document.querySelectorAll('.pane'), function (p) { p.classList.remove('active'); });
+      tab.classList.add('active');
+      var paneId = tab.getAttribute('data-pane');
+      document.getElementById(paneId).classList.add('active');
+    });
+  });
+
+  var now = new Date();
+  var monday = new Date(now); monday.setDate(now.getDate() - ((now.getDay() + 6) % 7));
+  var sunday = new Date(monday); sunday.setDate(monday.getDate() + 6);
+  els.start.value = iso(monday); els.end.value = iso(sunday);
+  els.query.addEventListener('click', load);
+  els.prev.addEventListener('click', function () { shiftWeek(-1); });
+  els.next.addEventListener('click', function () { shiftWeek(1); });
+  els.thisweek.addEventListener('click', function () { els.start.value = iso(monday); els.end.value = iso(sunday); load(); });
+  els.copyWeek.addEventListener('click', async function () {
+    var target = els.start.value;
+    if (!target) { status('请先选择周起日期', 'err'); return; }
+    var src = parse(target); src.setDate(src.getDate() - 7);
+    if (!await askConfirm('把上一周（' + iso(src) + ' 起）的行政班/值班/年假拷贝到 '
+        + target + ' 起的一周？将覆盖目标周已有班表，调休格保留并按新值班重算。', '拷贝上周班表')) return;
+    status('拷贝中…');
+    try {
+      var res = await api('/rehab/schedule/copy', null, {
+        target_start: target, dept_code: els.dept.value || undefined
+      });
+      await load();
+      status('已拷贝 ' + res.copied + ' 格 · 重算 ' + res.settled + ' 天调休'
+        + (res.skipped ? ' · 保留调休 ' + res.skipped + ' 格' : ''), 'ok');
+    } catch (err) { status(err.message || String(err), 'err'); }
+  });
+  // 值班与调休筛选（本 Tab 内即时生效）
+  els.dQuery.addEventListener('click', function () { renderDuty(state.credits, (state.week || {}).rows || []); });
+  els.dName.addEventListener('input', function () { renderDuty(state.credits, (state.week || {}).rows || []); });
+  els.dDept.addEventListener('change', function () { renderDuty(state.credits, (state.week || {}).rows || []); });
+  els.dRole.addEventListener('change', function () { renderDuty(state.credits, (state.week || {}).rows || []); });
+  els.cellCancel.addEventListener('click', closeCell);
+  els.cellSave.addEventListener('click', saveCell);
+  els.cellDelete.addEventListener('click', deleteCell);
+  els.cellStaffFilter.addEventListener('input', renderCellStaffOptions);
+  els.cellStaff.addEventListener('change', function () { state.cellSelected = els.cellStaff.value; });
+  els.maskCell.addEventListener('click', function (ev) { if (ev.target === els.maskCell) closeCell(); });
+  els.dutyDetailClose.addEventListener('click', closeDutyDetail);
+  els.maskDuty.addEventListener('click', function (ev) { if (ev.target === els.maskDuty) closeDutyDetail(); });
+  els.tlKind.addEventListener('change', renderLedger);
+  els.tlDay.addEventListener('change', renderLedger);
+  els.tlYear.addEventListener('change', renderLedger);
+  els.tlReset.addEventListener('click', function () {
+    els.tlKind.value = 'all'; els.tlDay.value = 'all'; els.tlYear.value = 'all';
+    if (state.ledger) state.ledger.shown = WEEK_PAGE;
+    renderLedger();
+  });
+  els.tlMore.addEventListener('click', function () {
+    if (state.ledger) { state.ledger.shown += WEEK_PAGE; renderLedger(); }
+  });
+  els.operator.addEventListener('change', renderOperator);
+  load();
+})();
+</script>
+</body>
+</html>

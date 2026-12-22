@@ -181,7 +181,7 @@ def domain_enabled(domain: str) -> bool:
     """按域开关 GYL_FORWARD_<DOMAIN>（默认 false）。
 
     domain 取值见 rules.py：APP_VERSION / DISCHARGE_RISK / SHIFT_CHANGE /
-    HOSPITAL_CLASS / PRE_HOSPITAL_SYSTEM / SIGNING。
+    HOSPITAL_CLASS / PRE_HOSPITAL_SYSTEM / SIGNING / REHAB。
     """
     return _enabled(f"GYL_FORWARD_{domain.upper()}", False)
 

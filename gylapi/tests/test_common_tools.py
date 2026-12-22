@@ -29,9 +29,12 @@ from gylapi.common import (
     socket_push,
     start_thread,
     timed_lru_cache,
+    upload_sign_file,
     validate_params,
 )
 from gylapi.core.config import get_settings, reload_settings
+
+import requests
 
 _COMMON_DIR = Path(__file__).resolve().parents[1] / "common"
 
@@ -43,7 +46,7 @@ def _reset_settings(monkeypatch: pytest.MonkeyPatch):
         "GYL_ORACLE_TOLERATE_DATA_ERROR",
         "GYL_SQLSERVER_ENABLED", "GYL_SQLSERVER_HOST", "GYL_SQLSERVER_USER", "GYL_SQLSERVER_PASSWORD",
         "GYL_SIGN_ENABLED", "GYL_SIGN_PRIVATE_KEY", "GYL_SIGN_SEAL_URL",
-        "GYL_SIGN_SERVE_URL", "GYL_SIGN_TS_SERVE_URL", "GYL_SIGN_UPLOAD_URL", "GYL_SIGN_APP_ID",
+        "GYL_SIGN_UPLOAD_URL", "GYL_SIGN_APP_ID",
         "GYL_NOTIFY_ENABLED", "GYL_SOCKET_PUSH_URL", "GYL_WECHAT_WEBHOOK",
         "GYL_DOCTOR_SYNC_ENABLED", "GYL_DOCTOR_SYNC_DB_HOST", "GYL_DOCTOR_SYNC_DB_USER",
         "GYL_DOCTOR_SYNC_DB_PASSWORD", "GYL_DOCTOR_SYNC_DB_DATABASE",
@@ -117,6 +120,181 @@ def test_sqlserver_and_notify_and_sign_default_off() -> None:
         call_yangcheng_sign_serve({})
     with pytest.raises(DoctorSyncError, match="未启用"):
         fetch_doctor()
+
+
+def test_sign_serve_retries_three_times_then_raises_with_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    """内联签名服务业务失败：重试 3 次后抛 SignError，保留业务原因供前端透出。"""
+    from gylapi.api.signing import service as signing_service
+    from gylapi.api.signing.errors import SigningError
+    from gylapi.common import global_tools as gt
+
+    monkeypatch.setenv("GYL_SIGN_ENABLED", "true")
+    reload_settings()
+
+    calls: list[int] = []
+    sleeps: list[float] = []
+
+    def fake_sign_push(param: dict, config: object = None) -> object:
+        calls.append(len(calls) + 1)
+        raise SigningError("云签服务返回错误: code=20002, {'code': 20002, 'data': '用户暂未登录'}",
+                           code=20002, reason="用户暂未登录")
+
+    monkeypatch.setattr(signing_service, "sign_push", fake_sign_push)
+    monkeypatch.setattr(gt.time, "sleep", lambda s: sleeps.append(s))
+
+    with pytest.raises(SignError) as exc_info:
+        gt.call_yangcheng_sign_serve({"user_id": "u1"})
+
+    assert len(calls) == 3  # 首调 + 2 次重试
+    assert sleeps == [1.0, 2.0]  # 末次失败直接抛，不空等 4s
+    assert "用户暂未登录" in str(exc_info.value)
+    assert exc_info.value.reason == "用户暂未登录"
+
+
+def test_sign_serve_retry_stops_on_success(monkeypatch: pytest.MonkeyPatch) -> None:
+    """重试期间一旦成功立即返回，不再继续调用。"""
+    from gylapi.api.signing import service as signing_service
+    from gylapi.api.signing.errors import SigningError
+    from gylapi.common import global_tools as gt
+
+    monkeypatch.setenv("GYL_SIGN_ENABLED", "true")
+    reload_settings()
+
+    calls: list[int] = []
+    sleeps: list[float] = []
+
+    def fake_sign_push(param: dict, config: object = None) -> object:
+        calls.append(len(calls) + 1)
+        if len(calls) == 1:
+            raise SigningError("云签服务返回错误: code=20002, {'code': 20002, 'data': '用户暂未登录'}",
+                               code=20002, reason="用户暂未登录")
+        return "signed-data"
+
+    monkeypatch.setattr(signing_service, "sign_push", fake_sign_push)
+    monkeypatch.setattr(gt.time, "sleep", lambda s: sleeps.append(s))
+
+    assert gt.call_yangcheng_sign_serve({"user_id": "u1"}) == "signed-data"
+    assert calls == [1, 2]
+    assert sleeps == [1.0]
+
+
+def test_sign_serve_retries_biz_error_then_wraps(monkeypatch: pytest.MonkeyPatch) -> None:
+    """内联签名服务业务失败重试 3 次，末次包装为 SignError。"""
+    from gylapi.api.signing import service as signing_service
+    from gylapi.api.signing.errors import SigningError
+    from gylapi.common import global_tools as gt
+
+    monkeypatch.setenv("GYL_SIGN_ENABLED", "true")
+    reload_settings()
+
+    calls: list[int] = []
+    sleeps: list[float] = []
+
+    def fake_sign_push(param: dict, config: object = None) -> object:
+        calls.append(len(calls) + 1)
+        raise SigningError("云签服务返回错误: code=20002, {'code': 20002, 'data': '用户暂未登录'}",
+                           code=20002, reason="用户暂未登录")
+
+    monkeypatch.setattr(signing_service, "sign_push", fake_sign_push)
+    monkeypatch.setattr(gt.time, "sleep", lambda s: sleeps.append(s))
+
+    with pytest.raises(SignError) as exc_info:
+        gt.call_yangcheng_sign_serve({"user_id": "u1"})
+
+    assert len(calls) == 3
+    assert sleeps == [1.0, 2.0]
+    assert "签名服务调用失败" in str(exc_info.value)
+
+
+def test_upload_sign_file_retries_connection_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """连接层瞬时故障（EHOSTUNREACH）走 Session 重试配置，重试后成功即返回。"""
+    from gylapi.common import global_tools as gt
+
+    monkeypatch.setenv("GYL_SIGN_ENABLED", "true")
+    monkeypatch.setenv("GYL_SIGN_UPLOAD_URL", "http://img.test/b64pic_process")
+    reload_settings()
+
+    mounted: list[tuple[str, object]] = []
+
+    class FakeSession:
+        def mount(self, prefix: str, adapter: object) -> None:
+            mounted.append((prefix, adapter))
+
+        def post(self, url: str, **kwargs: object) -> object:
+            class Resp:
+                @staticmethod
+                def json() -> dict:
+                    return {"code": 20000, "download_path": "D0wnLoad"}
+
+            return Resp()
+
+    monkeypatch.setattr(gt.requests, "Session", FakeSession)
+    assert gt.upload_sign_file("dGVzdA==") == "D0wnLoad"
+    # http/https 都挂了带重试策略的 adapter
+    assert [prefix for prefix, _ in mounted] == ["http://", "https://"]
+    retry = mounted[0][1].max_retries  # type: ignore[union-attr]
+    assert retry.total == 3
+    assert retry.connect == 3
+    assert retry.status == 0  # 业务错误不在 HTTP 层重试
+    assert "POST" in retry.allowed_methods
+
+
+def test_upload_sign_file_biz_error_no_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """业务码错误是确定性失败：抛 SignError，不做网络重试。"""
+    from gylapi.common import global_tools as gt
+
+    monkeypatch.setenv("GYL_SIGN_ENABLED", "true")
+    monkeypatch.setenv("GYL_SIGN_UPLOAD_URL", "http://img.test/b64pic_process")
+    reload_settings()
+
+    calls: list[int] = []
+
+    class FakeSession:
+        def mount(self, prefix: str, adapter: object) -> None:
+            pass
+
+        def post(self, url: str, **kwargs: object) -> object:
+            calls.append(1)
+
+            class Resp:
+                @staticmethod
+                def json() -> dict:
+                    return {"code": 50001, "res": "文件格式错误"}
+
+            return Resp()
+
+    monkeypatch.setattr(gt.requests, "Session", FakeSession)
+    with pytest.raises(SignError, match="文件格式错误"):
+        gt.upload_sign_file("dGVzdA==")
+    assert len(calls) == 1, "业务错误不应重试"
+
+
+def test_upload_sign_file_network_error_logs_reason(monkeypatch: pytest.MonkeyPatch, caplog) -> None:
+    """网络最终失败保留根因文案，并以结构化 event 落日志（compact 模式可见）。"""
+    import logging
+
+    from gylapi.common import global_tools as gt
+
+    monkeypatch.setenv("GYL_SIGN_ENABLED", "true")
+    monkeypatch.setenv("GYL_SIGN_UPLOAD_URL", "http://img.test/b64pic_process")
+    reload_settings()
+
+    class FakeSession:
+        def mount(self, prefix: str, adapter: object) -> None:
+            pass
+
+        def post(self, url: str, **kwargs: object) -> object:
+            raise requests.exceptions.ConnectionError("No route to host")
+
+    monkeypatch.setattr(gt.requests, "Session", FakeSession)
+    with caplog.at_level(logging.ERROR, logger="gylapi.common.global_tools"):
+        with pytest.raises(SignError, match="No route to host"):
+            gt.upload_sign_file("dGVzdA==")
+
+    rec = next(r for r in caplog.records if r.name == "gylapi.common.global_tools")
+    assert rec.event == "sign_upload_failed"  # type: ignore[attr-defined]
+    assert rec.reason == "No route to host"  # type: ignore[attr-defined]
+    assert rec.error_type == "ConnectionError"  # type: ignore[attr-defined]
 
 
 def test_tijian_client_selected_by_config(monkeypatch: pytest.MonkeyPatch) -> None:

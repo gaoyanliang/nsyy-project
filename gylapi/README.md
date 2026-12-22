@@ -23,7 +23,7 @@
 | `rehab`（康复排班 + 电子文书） | 27 | `GYL_FEATURE_REHAB` | 新业务，老 Flask 无对应实现，不配 `GYL_FORWARD_*`；默认关闭 |
 | `signing`（内联签名服务） | 5 | 无（始终注册） | 替代已下线的 192.168.3.45:8087；交接班走 service 直调，HTTP 路由供其他模块调用 |
 
-`rehab` 电子文书为同源新页面 `/rehab-forms-board`（排班页「电子文书」入口），支持 docx 导入草稿、拖拽编辑模板、发布版本与在线填单；建表脚本 `gylapi/api/rehab/forms/sql/rehab_forms_schema.sql`，使用说明见 `gylapi/api/rehab/README.md` 第七节。
+`rehab` 电子文书为同源新页面 `/rehab-forms-board`（排班页「电子文书」入口），支持 docx 导入草稿、拖拽编辑模板、发布版本与在线填单；建表脚本 `gylapi/api/rehab/sql/rehab_forms_schema.sql`（已归拢到 rehab/sql），使用说明见 `gylapi/api/rehab/README.md` 第七节。
 
 `signing` 迁移要点：
 - 从签名服务器源码（`main_yc.py` + `sign.py`）迁移全部签名能力：时间戳签发/验证/解析、签名/验签、云签推送/二维码/签名图片/用户信息、手写签名 6 操作、签章 PDF 保存、云签回调验签。**不迁** `/updater`（客户端升级包分发）与 `/receive`、`/receiver`（PDF 纯接收）。

@@ -3,10 +3,21 @@
 -- 设计口径：无批次表与 batch_id；名单一次性维护+页面增删改；
 --           rehab_calendar 只存例外日，普通工作日/周末由 weekday() 推导。
 -- 本脚本 CREATE TABLE IF NOT EXISTS，可重复执行；存量库需按 README/迁移说明 ALTER。
+--
+-- ============================================================
+-- 本模块表一览（共 6 张，均由本脚本定义；库 nsyy_gyl）
+-- rehab_staff       康复人员档案：一部(12496)/二部(12497)的治疗师与评估师，含 HIS 账号（文本保留前导 0）、入职/离职日期、年假天数；名单一次性导入后在页面增删改，离职/未入职日期不排班。
+-- rehab_calendar    排班日历例外日：只存节假日(holiday)与调休补班(makeup_workday)；普通工作日/周末由 weekday() 推导，不逐年配置，新年只需补内置常量。
+-- rehab_schedule    排班明细：最小粒度=人×半天(AM/PM)，含 admin/duty/comp_leave/annual_leave 四类 slot_type、generated/manual 来源、夏冬时段；周视图直接查此表，人工行以 source=manual 标识。
+-- rehab_comp_credit 调休额度台账：值班半天数（周六PM/周日全天/节假日每半天）折算成额度，valid_from/until 是消费窗口；由 rehab_schedule.credit_key 关联，优先消费整天。
+-- rehab_change_log  审计日志：名单导入/增删改、排班生成/编辑/删除、回填等所有写操作与业务数据同事务写入，记录操作人、动作、目标、前后值；页面「操作记录」读此表。
+-- rehab_admin       管理员名单：三位种子超级管理员(is_super=1)，可增删普通管理员；接口 operator 姓名与可选 his_account/oa_username/emp_nub 任一命中即放行（空值不参与匹配，OA 登录人姓名可能不在表内），普通管理员只能改业务数据。
+-- ============================================================
 
 CREATE TABLE IF NOT EXISTS rehab_staff (
     staff_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     dept_code VARCHAR(16) NOT NULL COMMENT '12496=康复治疗一部 12497=康复治疗二部',
+    dept_name VARCHAR(64) NOT NULL DEFAULT '' COMMENT '科室完整名称，按 dept_code 自动填充',
     staff_name VARCHAR(64) NOT NULL,
     his_account VARCHAR(32) NOT NULL DEFAULT '' COMMENT 'HIS 账号，文本保留前导 0',
     role VARCHAR(16) NOT NULL COMMENT 'therapist=治疗师 assessor=评估师',
@@ -92,18 +103,58 @@ CREATE TABLE IF NOT EXISTS rehab_change_log (
 CREATE TABLE IF NOT EXISTS rehab_admin (
     admin_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
     admin_name VARCHAR(64) NOT NULL COMMENT '管理员姓名，作为接口 operator 入参',
-    his_account VARCHAR(32) NOT NULL DEFAULT '' COMMENT 'HIS 账号，新增时从人员名单带入',
+    his_account VARCHAR(32) NOT NULL DEFAULT '' COMMENT 'HIS 账号（OA 的 his_no），权限匹配键之一',
+    oa_username VARCHAR(64) NOT NULL DEFAULT '' COMMENT 'OA 登录账号（username），权限匹配键之一',
+    emp_nub VARCHAR(32) NOT NULL DEFAULT '' COMMENT 'OA 工号（emp_nub），权限匹配键之一',
     is_super TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1=超级管理员，可新增管理员',
     created_by VARCHAR(64) NOT NULL DEFAULT '',
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (admin_id),
     UNIQUE KEY uk_rehab_admin_name (admin_name),
-    KEY idx_rehab_admin_his (his_account)
+    KEY idx_rehab_admin_his (his_account),
+    KEY idx_rehab_admin_oa (oa_username),
+    KEY idx_rehab_admin_emp (emp_nub)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='康复排班管理员名单';
+
+-- 存量库增量迁移（2026-12-20）：OA 嵌入后按姓名/HIS账号/OA账号/工号任一匹配管理员。
+-- information_schema 判空后再 ALTER，可重复执行；空值不参与匹配（见 store.is_admin）。
+SET @col_exists = (SELECT COUNT(*) FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'rehab_admin' AND COLUMN_NAME = 'oa_username');
+SET @sql = IF(@col_exists = 0,
+    'ALTER TABLE rehab_admin ADD COLUMN oa_username VARCHAR(64) NOT NULL DEFAULT '''' COMMENT ''OA 登录账号（username），权限匹配键之一'' AFTER his_account',
+    'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+SET @col_exists = (SELECT COUNT(*) FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'rehab_admin' AND COLUMN_NAME = 'emp_nub');
+SET @sql = IF(@col_exists = 0,
+    'ALTER TABLE rehab_admin ADD COLUMN emp_nub VARCHAR(32) NOT NULL DEFAULT '''' COMMENT ''OA 工号（emp_nub），权限匹配键之一'' AFTER oa_username',
+    'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+SET @idx_exists = (SELECT COUNT(*) FROM information_schema.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'rehab_admin' AND INDEX_NAME = 'idx_rehab_admin_oa');
+SET @sql = IF(@idx_exists = 0,
+    'ALTER TABLE rehab_admin ADD KEY idx_rehab_admin_oa (oa_username)',
+    'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+SET @idx_exists = (SELECT COUNT(*) FROM information_schema.STATISTICS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'rehab_admin' AND INDEX_NAME = 'idx_rehab_admin_emp');
+SET @sql = IF(@idx_exists = 0,
+    'ALTER TABLE rehab_admin ADD KEY idx_rehab_admin_emp (emp_nub)',
+    'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+-- 存量库增量迁移（2026-12-20）：人员档案增加科室完整名称，按 dept_code 回填。
+SET @col_exists = (SELECT COUNT(*) FROM information_schema.COLUMNS
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'rehab_staff' AND COLUMN_NAME = 'dept_name');
+SET @sql = IF(@col_exists = 0,
+    'ALTER TABLE rehab_staff ADD COLUMN dept_name VARCHAR(64) NOT NULL DEFAULT '''' COMMENT ''科室完整名称，按 dept_code 自动填充'' AFTER dept_code',
+    'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+UPDATE rehab_staff SET dept_name = CASE dept_code WHEN '12496' THEN '康复治疗一部' WHEN '12497' THEN '康复治疗二部' ELSE dept_name END WHERE dept_name = '';
 
 -- 崔世阳不在现有人员名单中，HIS 账号留空；后续可在库里补录。
 INSERT IGNORE INTO rehab_admin (admin_name, his_account, is_super, created_by) VALUES
-('王辉', '0395', 1, 'system'), ('刘春敏', '0392', 1, 'system'), ('崔世阳', '', 1, 'system');
+('王辉', '0395', 1, 'system'), ('刘春敏', '0392', 1, 'system'), ('崔世阳', '0408', 1, 'system');
 
 -- rehab_batch 已移除：数据导入一次性完成，后续在页面维护人员与排班，
 -- 回填幂等改为按日期区间重建，不再需要批次追踪。

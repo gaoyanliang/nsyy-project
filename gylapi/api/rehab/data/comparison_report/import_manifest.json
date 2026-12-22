@@ -1,0 +1,82 @@
+{
+  "generated_at": "2026-12-18 11:04:24",
+  "patients": 2,
+  "seeded": {
+    "mappings": 13,
+    "special_items": 3
+  },
+  "manifest": {
+    "visit_ids": [
+      19,
+      20
+    ],
+    "order_ids": [
+      35,
+      36,
+      37
+    ],
+    "plan_ids": [
+      33,
+      34,
+      35
+    ],
+    "cycle_ids": [
+      29,
+      30,
+      31
+    ],
+    "log_ids": [
+      101,
+      102,
+      103,
+      104,
+      105,
+      106,
+      107,
+      108,
+      109,
+      110,
+      111,
+      112,
+      113,
+      114,
+      115,
+      116,
+      117,
+      118,
+      119,
+      120,
+      121
+    ],
+    "assessment_ids": [
+      18,
+      19
+    ],
+    "assess_session_ids": [
+      17,
+      18,
+      19,
+      20,
+      21,
+      22
+    ],
+    "form_session_ids": [
+      59,
+      60,
+      61,
+      62,
+      63,
+      64
+    ],
+    "form_record_ids": [
+      59,
+      60,
+      61,
+      62,
+      63,
+      64
+    ]
+  },
+  "backup_sql": "comparison_report/backup_20261218_110424.sql",
+  "rollback_sql": "comparison_report/rollback_20261218_110424.sql"
+}

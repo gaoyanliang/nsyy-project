@@ -54,13 +54,67 @@
     ]
   ],
   [
+    "/rehab-assessor",
+    [
+      "GET"
+    ]
+  ],
+  [
     "/rehab-board",
     [
       "GET"
     ]
   ],
   [
+    "/rehab-clinical-admin",
+    [
+      "GET"
+    ]
+  ],
+  [
+    "/rehab-clinical-workbench",
+    [
+      "GET"
+    ]
+  ],
+  [
+    "/rehab-comparison",
+    [
+      "GET"
+    ]
+  ],
+  [
+    "/rehab-dialog.js",
+    [
+      "GET"
+    ]
+  ],
+  [
+    "/rehab-form-view",
+    [
+      "GET"
+    ]
+  ],
+  [
     "/rehab-forms-board",
+    [
+      "GET"
+    ]
+  ],
+  [
+    "/rehab-pager.js",
+    [
+      "GET"
+    ]
+  ],
+  [
+    "/rehab-patient-history",
+    [
+      "GET"
+    ]
+  ],
+  [
+    "/rehab-therapist",
     [
       "GET"
     ]

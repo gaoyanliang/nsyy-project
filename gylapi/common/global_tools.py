@@ -545,15 +545,16 @@ def call_yangcheng_sign_serve(param: dict, ts_sign: bool = False) -> Any:
                 delay = _SIGN_RETRY_BACKOFF[attempt]
                 time.sleep(delay)
                 continue
-            logger.error("server.call_yangcheng_sign_serve 签名失败: %s", type(exc).__name__)
+            # 不打日志：完整原因由上层 router._public_error 记录（带 detail + location），
+            # 这里只打 type(exc).__name__ 只会产生没有信息的重复日志。
             # 保留内层 SigningError 的完整文案（含 code + data），供 router 透出业务原因。
             reason = getattr(exc, "reason", "")
             err = SignError(f"签名服务调用失败: {exc}")
             err.reason = reason
             raise err from exc
         except Exception as exc:  # noqa: BLE001 - 配置/缓存等确定性错误不重试
-            logger.error("server.call_yangcheng_sign_serve 签名服务调用失败: %s", type(exc).__name__)
-            raise SignError("签名服务调用失败（详情见服务端日志）") from exc
+            # 不打日志：完整原因随异常链抛给上层 router 记录；这里只打类型名是空壳日志。
+            raise SignError(f"签名服务调用失败: {exc}") from exc
 
     # 理论不可达（循环内已 return/raise），仅为静态检查兜底。
     raise SignError("签名服务调用失败（详情见服务端日志）")

@@ -23,7 +23,7 @@ def _paths(app) -> set[str]:
 
 
 def _people():
-    from gylapi.api.rehab.service import Staff
+    from gylapi.api.rehab.schedule.service import Staff
 
     # 规则测试关闭年假，避免行政班被年假替换；年假单独用带天数的档案验证。
     return (
@@ -35,8 +35,8 @@ def _people():
 
 
 def _generate(start, end, *, people=None):
-    from gylapi.api.rehab import calendar_data
-    from gylapi.api.rehab.service import generate_schedule
+    from gylapi.api.rehab.schedule import calendar_data
+    from gylapi.api.rehab.schedule.service import generate_schedule
 
     years = tuple(range(start.year, end.year + 1))
     return generate_schedule(
@@ -67,8 +67,8 @@ def test_routes_registered_when_flag_on(monkeypatch) -> None:
 
 
 def test_routes_are_sync() -> None:
-    from gylapi.api.rehab import router as rehab_router
-    from gylapi.api.rehab import service as rehab_service
+    from gylapi.api.rehab.schedule import router as rehab_router
+    from gylapi.api.rehab.schedule import service as rehab_service
 
     for name in ("list_staff", "import_staff", "update_staff", "delete_staff",
                  "week_board", "edit_cell", "generate", "backfill", "list_schedule"):
@@ -77,7 +77,8 @@ def test_routes_are_sync() -> None:
 
 
 def test_no_module_level_mutable_state() -> None:
-    from gylapi.api.rehab import calendar_data, config, importer, router, service, store
+    from gylapi.api.rehab import config
+    from gylapi.api.rehab.schedule import calendar_data, importer, router, service, store
 
     for module in (config, calendar_data, service, store, importer, router):
         mutable = {
@@ -89,7 +90,7 @@ def test_no_module_level_mutable_state() -> None:
 
 
 def test_sql_has_no_business_value_fstring() -> None:
-    from gylapi.api.rehab import store
+    from gylapi.api.rehab.schedule import store
 
     src = inspect.getsource(store)
     sql_lines = [
@@ -124,12 +125,19 @@ def test_rehab_board_served_from_same_origin() -> None:
     assert "/rehab/schedule" in resp.text
 
 
+def test_rehab_board_uses_named_schedule_html() -> None:
+    """排班页文件名应能直接看出用途，避免 rehab.html 这种含糊命名。"""
+    from gylapi.health import _load_rehab_html
+
+    assert _load_rehab_html("rehab-schedule.html") is not None
+
+
 # ---------------------------------------------------------------------------
 # 排班规则
 # ---------------------------------------------------------------------------
 
 def test_schedule_dates_are_iso_not_rfc822(monkeypatch) -> None:
-    from gylapi.api.rehab import router as rehab_router
+    from gylapi.api.rehab.schedule import router as rehab_router
 
     class _Fake:
         def query_all(self, sql, params=None):
@@ -159,7 +167,7 @@ def test_calendar_only_stores_exceptions() -> None:
 
 
 def test_season_time_ranges_are_fixed_months() -> None:
-    from gylapi.api.rehab.service import season_of, time_range_of
+    from gylapi.api.rehab.schedule.service import season_of, time_range_of
 
     assert season_of(date(2025, 5, 1)) == "summer"
     assert season_of(date(2025, 10, 31)) == "summer"
@@ -214,7 +222,7 @@ def test_comp_credit_valid_next_week_and_consumed() -> None:
 
 
 def test_manual_credit_planning() -> None:
-    from gylapi.api.rehab.service import plan_credit_consumption
+    from gylapi.api.rehab.schedule.service import plan_credit_consumption
 
     plan = plan_credit_consumption(
         [(date(2025, 1, 6), "AM"), (date(2025, 1, 6), "PM"), (date(2025, 1, 7), "AM")], 3
@@ -226,7 +234,7 @@ def test_manual_credit_planning() -> None:
 
 
 def test_hire_date_filters_old_rows() -> None:
-    from gylapi.api.rehab.service import Staff
+    from gylapi.api.rehab.schedule.service import Staff
 
     people = _people() + (Staff(99, D1, "新入职", "therapist", date(2025, 1, 8)),)
     rows = [r for r in _generate(date(2025, 1, 6), date(2025, 1, 12), people=people)["schedule_rows"]
@@ -242,7 +250,7 @@ def test_generation_is_deterministic() -> None:
 
 
 def test_dual_role_person_is_scheduled_once() -> None:
-    from gylapi.api.rehab.service import Staff
+    from gylapi.api.rehab.schedule.service import Staff
 
     people = _people() + (
         Staff(31, D1, "张舒", "therapist", date(2025, 1, 1)),
@@ -258,7 +266,7 @@ def test_dual_role_person_is_scheduled_once() -> None:
 
 
 def test_department_isolation() -> None:
-    from gylapi.api.rehab.service import Staff
+    from gylapi.api.rehab.schedule.service import Staff
 
     people = _people() + (Staff(21, D2, "二部治疗师", "therapist", date(2025, 1, 1)),)
     result = _generate(date(2025, 1, 6), date(2025, 1, 11), people=people)
@@ -271,7 +279,7 @@ def test_department_isolation() -> None:
 # ---------------------------------------------------------------------------
 
 def test_importer_aliases_and_his_account() -> None:
-    from gylapi.api.rehab.importer import normalize_staff_rows
+    from gylapi.api.rehab.schedule.importer import normalize_staff_rows
 
     rows = normalize_staff_rows([
         {"科室": "康复治疗一部", "姓名": "张三", "岗位": "治疗师",
@@ -280,8 +288,10 @@ def test_importer_aliases_and_his_account() -> None:
          "hire_date": "2025-06-15", "his_account": "959"},
     ])
     assert rows[0]["dept_code"] == D1
+    assert rows[0]["dept_name"] == "康复治疗一部"
     assert rows[0]["his_account"] == "0392"
     assert rows[1]["dept_code"] == D2
+    assert rows[1]["dept_name"] == "康复治疗二部"
     assert rows[1]["his_account"] == "0959"  # 数值形式补零保留前导 0
 
 
@@ -317,9 +327,17 @@ class _FakeDB:
     def query_one(self, sql, params=None):
         self.calls.append((sql, params))
         if "FROM rehab_admin" in sql:
-            name = params[0] if params else None
             admin = self.admin_row
-            if not admin or admin.get("admin_name") != name:
+            if not admin:
+                return None
+            # 解析 WHERE 里所有 `col = %s`，按 params 顺序做 OR 匹配（兼容单参数姓名）。
+            cols = re.findall(r"(\w+)\s*=\s*%s", sql)
+            values = list(params or [])
+            hit = any(
+                str(admin.get(col, "") or "").strip() == str(v).strip()
+                for col, v in zip(cols, values)
+            )
+            if not hit:
                 return None
             if "is_super = 1" in sql and admin.get("is_super") != 1:
                 return None
@@ -353,8 +371,8 @@ def _staff_rows():
 
 
 def test_backfill_dry_run_does_not_write() -> None:
-    from gylapi.api.rehab import backfill
-    from gylapi.api.rehab.store import RehabStore
+    from gylapi.api.rehab.schedule import backfill
+    from gylapi.api.rehab.schedule.store import RehabStore
 
     fake = _FakeDB(_staff_rows())
     result = backfill.run_backfill(RehabStore(fake), "2025-01-01", "2025-01-12", dry_run=True)
@@ -364,8 +382,8 @@ def test_backfill_dry_run_does_not_write() -> None:
 
 
 def test_backfill_range_rebuild_is_idempotent() -> None:
-    from gylapi.api.rehab import backfill
-    from gylapi.api.rehab.store import RehabStore
+    from gylapi.api.rehab.schedule import backfill
+    from gylapi.api.rehab.schedule.store import RehabStore
 
     fake = _FakeDB(_staff_rows())
     store = RehabStore(fake)
@@ -378,8 +396,8 @@ def test_backfill_range_rebuild_is_idempotent() -> None:
 
 
 def test_backfill_preserves_manual_rows() -> None:
-    from gylapi.api.rehab import backfill
-    from gylapi.api.rehab.store import RehabStore
+    from gylapi.api.rehab.schedule import backfill
+    from gylapi.api.rehab.schedule.store import RehabStore
 
     calls: list[tuple[str, object]] = []
 
@@ -412,7 +430,7 @@ def test_backfill_preserves_manual_rows() -> None:
 
 
 def test_api_import_and_confirm_gate(monkeypatch) -> None:
-    from gylapi.api.rehab import router as rehab_router
+    from gylapi.api.rehab.schedule import router as rehab_router
 
     fake = _FakeDB()
     monkeypatch.setattr(rehab_router, "db", fake)
@@ -429,7 +447,7 @@ def test_api_import_and_confirm_gate(monkeypatch) -> None:
 
 
 def test_edit_cell_requires_confirm(monkeypatch) -> None:
-    from gylapi.api.rehab import router as rehab_router
+    from gylapi.api.rehab.schedule import router as rehab_router
 
     monkeypatch.setattr(rehab_router, "db", _FakeDB())
     monkeypatch.setenv("GYL_FEATURE_REHAB", "true")
@@ -445,7 +463,7 @@ def test_edit_cell_requires_confirm(monkeypatch) -> None:
 
 def _delete_cell_client(monkeypatch, calls, rows, admin_row=None):
     """构造一个可观测 SQL、且能返回指定行的假库，供单元格删除测试复用。"""
-    from gylapi.api.rehab import router as rehab_router
+    from gylapi.api.rehab.schedule import router as rehab_router
 
     class _Cur:
         def execute(self, sql, params=None):
@@ -622,8 +640,8 @@ def test_non_admin_cannot_edit_schedule(monkeypatch) -> None:
 
 
 def test_seed_admins_cannot_be_deleted() -> None:
-    from gylapi.api.rehab.service import RehabError
-    from gylapi.api.rehab.store import RehabStore
+    from gylapi.api.rehab.schedule.service import RehabError
+    from gylapi.api.rehab.schedule.store import RehabStore
 
     store = RehabStore(_FakeDB())
     for name in ("王辉", "刘春敏", "崔世阳"):
@@ -633,7 +651,7 @@ def test_seed_admins_cannot_be_deleted() -> None:
 
 def test_change_log_route_filters(monkeypatch) -> None:
     fake = _FakeDB()
-    from gylapi.api.rehab import router as rehab_router
+    from gylapi.api.rehab.schedule import router as rehab_router
 
     monkeypatch.setattr(rehab_router, "db", fake)
     monkeypatch.setenv("GYL_FEATURE_REHAB", "true")
@@ -648,12 +666,50 @@ def test_change_log_route_filters(monkeypatch) -> None:
         assert marker in sql
 
 
+def test_change_log_labels_resolve_form_names() -> None:
+    from gylapi.api.rehab.schedule.store import RehabStore
+
+    class _LogFakeDB(_FakeDB):
+        def query_all(self, sql, params=None):
+            self.calls.append((sql, params))
+            if "FROM rehab_change_log" in sql:
+                return [
+                    {"log_id": 1, "action": "form_template_save",
+                     "target_key": "sheet_1797825685#v1", "summary": ""},
+                    {"log_id": 2, "action": "form_record_save",
+                     "target_key": "record#1673r3", "summary": ""},
+                    {"log_id": 3, "action": "form_record_submit",
+                     "target_key": "record#9999r1", "summary": ""},
+                    {"log_id": 4, "action": "schedule_upsert",
+                     "target_key": "staff|12", "summary": ""},
+                    {"log_id": 5, "action": "unknown_action",
+                     "target_key": "raw-key", "summary": ""},
+                ]
+            if "FROM rehab_form_template" in sql:
+                return [{"sheet_code": "sheet_1797825685", "name": "神经康复评估单"}]
+            if "FROM rehab_form_record" in sql:
+                return [{"record_id": "1673", "name": "康复治疗记录单"}]
+            return []
+
+    fake = _LogFakeDB()
+    rows = RehabStore(fake).list_change_logs(limit=50)
+    assert rows[0]["action_label"] == "新建文书模板"
+    assert rows[0]["target_label"] == "神经康复评估单 · v1"
+    assert rows[1]["action_label"] == "保存文书记录"
+    assert rows[1]["target_label"] == "康复治疗记录单 · 记录 #1673"
+    assert rows[2]["target_label"] == "record#9999r1"  # 查不到名字回退原始标识
+    assert rows[3]["action_label"] == "排班修改"
+    assert rows[3]["target_label"] == ""  # 非文书对象不误判
+    assert rows[4]["action_label"] == "unknown_action"
+    assert any("IN (%s)" in sql for sql, _ in fake.calls)  # 批量回查，不逐条查库
+
+
 # ---------------------------------------------------------------------------
 # 年假 / 调休一月窗口 / 兼岗主档案
 # ---------------------------------------------------------------------------
 
 def test_credit_window_one_month_and_no_cross_year() -> None:
-    from gylapi.api.rehab.service import credit_window
+    from gylapi.api.rehab.schedule.service import credit_window
 
     assert credit_window(date(2026, 3, 15)) == (date(2026, 3, 16), date(2026, 4, 15))
     assert credit_window(date(2026, 12, 20)) == (date(2026, 12, 21), date(2026, 12, 31))
@@ -663,7 +719,7 @@ def test_credit_window_one_month_and_no_cross_year() -> None:
 
 
 def test_annual_leave_days_default_and_configurable() -> None:
-    from gylapi.api.rehab.service import RehabError, parse_annual_leave_days, staff_from_dict
+    from gylapi.api.rehab.schedule.service import RehabError, parse_annual_leave_days, staff_from_dict
 
     base = {"staff_id": 1, "dept_code": D1, "staff_name": "甲",
             "role": "therapist", "hire_date": "2025-01-01"}
@@ -677,8 +733,8 @@ def test_annual_leave_days_default_and_configurable() -> None:
 
 
 def test_annual_leave_distributed_without_credit() -> None:
-    from gylapi.api.rehab import calendar_data
-    from gylapi.api.rehab.service import Staff, generate_schedule
+    from gylapi.api.rehab.schedule import calendar_data
+    from gylapi.api.rehab.schedule.service import Staff, generate_schedule
 
     people = (
         Staff(1, D1, "甲", "therapist", date(2025, 1, 1), annual_leave_days=5),
@@ -697,9 +753,42 @@ def test_annual_leave_distributed_without_credit() -> None:
     assert not [c for c in res["credit_rows"] if c.remaining_half_days < 0]
 
 
+def test_annual_leave_staggered_across_staff() -> None:
+    """年假必须错峰：同部门多人不会在同一天全员休年假。
+
+    回归保障：早期实现按「每月第一个工作日」顺序填充，导致同一部门
+    所有人都在同一天休年假（用户反馈"不可能所有人都在同一天休息"）。
+    """
+    from collections import Counter, defaultdict
+
+    from gylapi.api.rehab.schedule import calendar_data
+    from gylapi.api.rehab.schedule.service import Staff, generate_schedule
+
+    people = tuple(
+        Staff(i + 1, D1, f"治疗师{i + 1}", "therapist", date(2025, 1, 1),
+              annual_leave_days=5)
+        for i in range(20)
+    )
+    res = generate_schedule(
+        people, date(2025, 1, 1), date(2025, 12, 31),
+        calendar_data.holiday_map((2025,)), calendar_data.makeup_set((2025,)),
+    )
+    annual = [r for r in res["schedule_rows"] if r.slot_type == "annual_leave"]
+    assert len(annual) == 20 * 10  # 20 人 × 5 天 × 2 半天
+    by_day: dict = defaultdict(Counter)
+    for r in annual:
+        by_day[r.cal_date][r.slot] += 1
+    # 同一天「全天」休年假（AM 且 PM 都是年假）的人数应远小于总人数，
+    # 不允许出现全员同一天休息。
+    worst_full_day = max(
+        min(slots.get("AM", 0), slots.get("PM", 0)) for slots in by_day.values()
+    )
+    assert worst_full_day <= 2  # 20 人里同一天全天休假最多 2 人
+
+
 def test_dual_role_staff_shares_primary_and_consumes_all_credit() -> None:
-    from gylapi.api.rehab import calendar_data
-    from gylapi.api.rehab.service import Staff, generate_schedule
+    from gylapi.api.rehab.schedule import calendar_data
+    from gylapi.api.rehab.schedule.service import Staff, generate_schedule
 
     people = (
         Staff(1, D1, "兼岗", "therapist", date(2025, 1, 1), annual_leave_days=0),
@@ -721,22 +810,72 @@ def test_dual_role_staff_shares_primary_and_consumes_all_credit() -> None:
 # 2027 元旦补齐 / 拷贝上周 / 特殊操作人
 # ---------------------------------------------------------------------------
 
-def test_2027_new_year_fills_last_week() -> None:
-    from gylapi.api.rehab import calendar_data
+def test_2027_full_year_synced() -> None:
+    from gylapi.api.rehab.schedule import calendar_data
 
     days = {d for d, _ in calendar_data.holiday_days(2027)}
-    assert date(2027, 1, 1) in days
-    # 1/2-1/3 是自然周末，不额外记为节假日。
-    assert date(2027, 1, 2) not in days and date(2027, 1, 3) not in days
+    # 2026-12-19 已从 holiday-cn 同步完整官方数据，不再是仅录元旦的过渡版本。
+    assert {date(2027, 1, 1), date(2027, 1, 2), date(2027, 1, 3)} <= days
+    for must in (date(2027, 2, 6), date(2027, 4, 4), date(2027, 5, 1),
+                 date(2027, 10, 1)):
+        assert must in days
+    makeup = set(calendar_data.makeup_workdays(2027))
+    assert {date(2027, 1, 31), date(2027, 2, 14), date(2027, 10, 9)} <= makeup
 
 
 def test_special_admin_has_full_permissions() -> None:
-    from gylapi.api.rehab.store import RehabStore
+    from gylapi.api.rehab.schedule.store import RehabStore
 
     store = RehabStore(_FakeDB(admin_row={}))
     assert store.is_admin("admin") is True
     assert store.is_super_admin("ADMIN") is True
     assert store.is_admin("外部人员") is False
+
+
+def test_admin_match_by_identity_fields() -> None:
+    """OA 登录人姓名不在 rehab_admin.admin_name 时，按 HIS账号/OA账号/工号任一命中。"""
+    from gylapi.api.rehab.schedule.store import RehabStore
+
+    # 表内管理员姓名=刘春敏，但 OA 登录姓名是"张医生"，靠 his_account 命中
+    admin = {"admin_id": 1, "admin_name": "刘春敏", "his_account": "0392",
+             "oa_username": "zhangys", "emp_nub": "E100", "is_super": 1}
+    store = RehabStore(_FakeDB(admin_row=admin))
+    assert store.is_admin("张医生", his_account="0392") is True
+    assert store.is_admin("张医生", oa_username="zhangys") is True
+    assert store.is_admin("张医生", emp_nub="E100") is True
+    assert store.is_super_admin("张医生", oa_username="zhangys") is True
+    # 身份键都不匹配时拒绝
+    assert store.is_admin("张医生", his_account="9999", oa_username="nobody") is False
+    # 空值不参与匹配：传空串不能靠"空=空"误命中
+    assert store.is_admin("外部人员", his_account="", oa_username="", emp_nub="") is False
+
+
+def test_admin_match_empty_values_not_in_sql() -> None:
+    """空身份键不进 SQL：单参数仅姓名时退化为原姓名匹配，老客户端行为不变。"""
+    from gylapi.api.rehab.schedule.store import RehabStore
+
+    db = _FakeDB(admin_row={"admin_id": 1, "admin_name": "刘春敏", "is_super": 1})
+    store = RehabStore(db)
+    assert store.is_admin("刘春敏") is True
+    # 最后一次查询只带姓名一个条件，没有 OR 拼接空字段
+    last_sql = [c for c in db.calls if "FROM rehab_admin" in c[0]][-1][0]
+    assert " OR " not in last_sql
+    assert last_sql.count("%s") == 1
+
+
+def test_authorized_endpoint_accepts_identity_fields(monkeypatch) -> None:
+    """写接口从请求体接收身份键，姓名不在表内也能通过鉴权。"""
+    calls: list[tuple[str, object]] = []
+    client = _delete_cell_client(
+        monkeypatch, calls, {},
+        admin_row={"admin_id": 1, "admin_name": "刘春敏", "oa_username": "zhangys", "is_super": 1},
+    )
+    body = client.post("/rehab/schedule/cell", json={
+        "confirm": "true", "operator": "张医生", "oa_username": "zhangys",
+        "action": "upsert", "cal_date": "2026-12-21", "slot": "AM",
+        "slot_type": "admin", "staff_id": 1, "dept_code": D1, "role": "therapist",
+    }).json()
+    assert body["code"] == 20000, body
 
 
 def test_special_admin_can_add_admin(monkeypatch) -> None:
@@ -778,3 +917,107 @@ def test_copy_week_recomputes_credit(monkeypatch) -> None:
     assert body["data"]["settled"] == 1
     assert any(c[0].startswith("INSERT INTO rehab_comp_credit") for c in calls)
     assert any(c[0].startswith("INSERT INTO rehab_change_log") for c in calls)
+
+
+# ---------------------------------------------------------------------------
+# 节假日自动同步工具（sync_calendar）
+# ---------------------------------------------------------------------------
+
+def _holiday_raw(year: int, off: dict[str, list[str]], makeup: list[str]) -> dict:
+    days = [{"name": n, "date": d, "isOffDay": True}
+            for n, ds in off.items() for d in ds]
+    days += [{"name": "调休", "date": d, "isOffDay": False} for d in makeup]
+    return {"year": year, "papers": [f"https://gov.cn/{year}"], "days": days}
+
+
+def test_sync_calendar_collect_and_merge_ranges() -> None:
+    """连续同节日合并成区间；跨年日期按实际年份归属；补班单列。"""
+    from gylapi.api.rehab.schedule import sync_calendar as sc
+
+    raw = {
+        2026: _holiday_raw(2026, {"元旦": ["2026-01-01", "2026-01-02", "2026-01-03"],
+                                  "春节": ["2026-02-15", "2026-02-16"]}, ["2026-01-04"]),
+        # 12/31 记在 2027 文件里，但日期属于 2026，应被归到 2026 的元旦？此处用独立节日验证归属
+        2027: _holiday_raw(2027, {"元旦": ["2027-01-01", "2027-01-02", "2027-01-03"]},
+                           ["2027-01-31"]),
+    }
+    d26 = sc._collect(raw, 2026)
+    assert ("元旦", "2026-01-01", "2026-01-03") in d26["ranges"]
+    assert ("春节", "2026-02-15", "2026-02-16") in d26["ranges"]
+    assert d26["makeup"] == ("2026-01-04",)
+    d27 = sc._collect(raw, 2027)
+    assert ("元旦", "2027-01-01", "2027-01-03") in d27["ranges"]
+    assert d27["makeup"] == ("2027-01-31",)
+
+
+def test_sync_calendar_validate_rejects_missing_and_overlap() -> None:
+    from gylapi.api.rehab.schedule import sync_calendar as sc
+
+    good = sc._collect({2027: _holiday_raw(
+        2027,
+        {"元旦": ["2027-01-01"], "春节": ["2027-02-05"], "清明节": ["2027-04-03"],
+         "劳动节": ["2027-05-01"], "端午节": ["2027-06-09"], "中秋节": ["2027-09-15"],
+         "国庆节": ["2027-10-01"]},
+        ["2027-01-31"])}, 2027)
+    assert sc.validate(good) == []
+
+    few = {"year": 2027, "ranges": (("元旦", "2027-01-01", "2027-01-01"),), "makeup": ()}
+    with pytest.raises(sc.SyncError, match="放假区间"):
+        sc.validate(few)
+
+    overlap = {"year": 2027,
+               "ranges": (("元旦", "2027-01-01", "2027-01-03"),
+                          ("春节", "2027-01-03", "2027-01-05"),
+                          ("劳动节", "2027-05-01", "2027-05-01"),
+                          ("端午节", "2027-06-09", "2027-06-09"),
+                          ("中秋节", "2027-09-15", "2027-09-15"),
+                          ("国庆节", "2027-10-01", "2027-10-01")),
+               "makeup": ()}
+    with pytest.raises(sc.SyncError, match="重叠"):
+        sc.validate(overlap)
+
+
+def test_sync_calendar_single_year_preserves_others() -> None:
+    """部分年份同步不得删除未同步年份（合并而非整体替换）。"""
+    from gylapi.api.rehab.schedule import sync_calendar as sc
+
+    cur = sc._CALENDAR_FILE.read_text(encoding="utf-8")
+    before = sc._existing_years(cur)
+    assert sorted(before) == [2025, 2026, 2027]
+    d27 = sc._collect(
+        {2027: _holiday_raw(2027, {
+            "元旦": ["2027-01-01", "2027-01-02", "2027-01-03"],
+            "春节": ["2027-02-05"], "清明节": ["2027-04-03"], "劳动节": ["2027-05-01"],
+            "端午节": ["2027-06-09"], "中秋节": ["2027-09-15"], "国庆节": ["2027-10-01"],
+        }, ["2027-01-31"])}, 2027)
+    new = sc.build_new_source(cur, {2027: d27})
+    after = sc._existing_years(new)
+    assert sorted(after) == [2025, 2026, 2027]
+    assert after[2025] == before[2025] and after[2026] == before[2026]
+    assert ("元旦", "2027-01-01", "2027-01-03") in after[2027]["ranges"]
+
+
+def test_list_patients_item_code_filter():
+    """患者列表按治疗项目过滤：EXISTS 关联 rehab_order 且排除已作废医嘱。"""
+    from gylapi.api.rehab.master.store import FormStore
+
+    seen = {}
+
+    class FakeDB:
+        def query_one(self, sql, params=None):
+            seen["count_sql"] = sql
+            seen["count_params"] = params
+            return {"n": 1}
+
+        def query_all(self, sql, params=None):
+            seen["rows_sql"] = sql
+            seen["rows_params"] = params
+            return [{"patient_id": "079672", "patient_name": "张三"}]
+
+    rows = FormStore(FakeDB()).list_patients(item_code="I1", keyword="张")
+    assert rows["total"] == 1 and rows["patients"][0]["patient_id"] == "079672"
+    sql = seen["count_sql"]
+    assert "EXISTS (SELECT 1 FROM rehab_order ro" in sql
+    assert "ro.item_code=%s" in sql
+    assert "rehab_order_void" in sql
+    assert "I1" in seen["count_params"]

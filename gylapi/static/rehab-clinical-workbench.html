@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>康复工单 · 南石医院康复系统</title>
+<style>
+:root{--brand:#1890ff;--brand-hover:#46a6ff;--success:#13ce66;--text:#303133;--reg:#606266;--sec:#909399;
+ --border:#dcdfe6;--border-l:#e4e7ed;--border-ll:#ebeef5;--bg:#f5f7fa;--card:#fff;--strip:#fafcff}
+*{box-sizing:border-box}html,body{margin:0;padding:0}
+body{background:var(--bg);color:var(--reg);font-size:13px;line-height:1.5;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+.page-wrap{max-width:1400px;margin:0 auto;padding:14px}
+.card{background:var(--card);border:1px solid var(--border-l);border-radius:8px;box-shadow:0 2px 12px 0 rgba(0,0,0,.05);margin-bottom:14px}
+.title{font-size:15px;font-weight:600;color:var(--text);margin:0;padding:14px 14px 10px;border-left:3px solid var(--brand)}
+.op-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 14px;background:var(--strip);border-bottom:1px solid var(--border-l)}
+input,select{background:#fff;color:var(--reg);border:1px solid var(--border);border-radius:4px;padding:0 9px;height:32px;font-size:13px;outline:none}
+input:focus,select:focus{border-color:var(--brand)}
+button{background:var(--brand);color:#fff;border:1px solid var(--brand);border-radius:4px;padding:0 13px;height:32px;cursor:pointer;font-size:13px;transition:background .15s,transform .08s}
+button:hover{background:var(--brand-hover)}button:active{transform:scale(.97)}button.ghost{background:#fff;color:var(--reg);border-color:var(--border)}button.ghost:hover{color:var(--brand);border-color:var(--brand)}
+table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:9px 11px;text-align:left;border-bottom:1px solid var(--border-ll);white-space:nowrap}
+th{background:var(--strip);color:var(--reg);font-weight:600;position:sticky;top:0}tbody tr:hover{background:#f5faff}
+.table-scroll{overflow:auto;max-height:500px}.badge{font-size:11px;padding:1px 7px;border-radius:9px;background:var(--bg);color:var(--sec);border:1px solid var(--border-l);white-space:nowrap}
+.badge.g{color:#12924a;background:#e7faf0;border-color:#bfe8cf}.badge.y{color:#b57a00;background:#fff6e0;border-color:#ffe4a3}
+.badge.i{background:#e8f4ff;color:#1677c8;border-color:#bfe0ff}.badge.m{background:#fff6e0;color:#b57a00;border-color:#ffe4a3}.badge.f{background:#f3eefe;color:#7048b5;border-color:#ded2f5}
+.badge.r{color:#d64545;background:#ffeded;border-color:#ffd6d6}
+.hint{color:var(--sec);font-size:12px}.empty{padding:30px;text-align:center;color:var(--sec)}
+.pick-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:10px 14px;border-bottom:1px solid var(--border-ll)}
+.nav{display:flex;gap:2px;background:#fff;border-bottom:2px solid var(--border-l);padding:0 12px;overflow-x:auto;margin:-14px -14px 14px}
+.nav a{flex:0 0 auto;padding:11px 14px;color:var(--reg);text-decoration:none;font-size:13px;border-bottom:2px solid transparent;margin-bottom:-2px}
+.nav a:hover{color:var(--brand)}.nav a.on{color:var(--brand);border-bottom-color:var(--brand);font-weight:600}
+
+/* 顶部问候横幅 */
+.hero{background:linear-gradient(120deg,#1e6fe0,#3a9bff);color:#fff;border-radius:10px;padding:20px 24px;margin-bottom:14px;
+ display:flex;align-items:center;gap:16px;flex-wrap:wrap;position:relative;overflow:hidden}
+.hero::after{content:"";position:absolute;right:-40px;top:-60px;width:220px;height:220px;border-radius:50%;background:rgba(255,255,255,.08)}
+.hero h1{margin:0;font-size:22px;font-weight:600}
+.hero .sub{font-size:12px;opacity:.85;margin-top:4px}
+.hero .spacer{flex:1 1 auto}
+.hero .who{display:flex;align-items:center;gap:8px;position:relative;z-index:1}
+.hero .who label{font-size:12px;opacity:.9}
+.hero .who select{background:rgba(255,255,255,.95);border:0;color:#1f5fbf;font-weight:600}
+.hero .today{font-size:13px;opacity:.92;position:relative;z-index:1}
+
+/* 统计卡片 */
+.stat-row{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:14px}
+.stat{background:var(--card);border:1px solid var(--border-l);border-top:3px solid var(--brand);border-radius:8px;
+ padding:16px 18px;box-shadow:0 2px 12px 0 rgba(0,0,0,.05);cursor:pointer;transition:transform .15s,box-shadow .15s}
+.stat:hover{transform:translateY(-2px);box-shadow:0 6px 18px 0 rgba(30,111,224,.12)}
+.stat .label{font-size:12px;color:var(--sec)}
+.stat .value{font-size:28px;font-weight:600;color:var(--text);line-height:1.25;margin-top:6px;font-variant-numeric:tabular-nums}
+.stat .value small{font-size:13px;font-weight:400;color:var(--sec);margin-left:3px}
+.stat .foot{font-size:12px;color:var(--brand);margin-top:8px}
+.stat.warn{border-top-color:#f5a623}.stat.leave{border-top-color:#13ce66}
+
+/* 过滤栏 */
+.filter-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:10px 14px;background:var(--strip);border-bottom:1px solid var(--border-l)}
+.filter-bar label{font-size:12px;color:var(--sec)}
+.filter-bar input[type=text]{width:170px}
+.filter-bar .fcount{margin-left:auto;font-size:12px;color:var(--sec)}
+
+/* 待办：单日单列表 */
+.wb-day{border:1px solid var(--border-l);border-radius:6px;overflow:hidden;background:#fff}
+.dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:5px;vertical-align:middle}
+.dot.ok{background:#13ce66}.dot.no{background:#d64545}.dot.wait{background:#f5a623}
+.cell-status{white-space:nowrap}
+.kind-tag{font-size:11px;padding:1px 7px;border-radius:9px;white-space:nowrap;border:1px solid transparent}
+.kind-tag.tx{background:#e8f4ff;color:#1677c8;border-color:#bfe0ff}
+.kind-tag.as{background:#f3eefe;color:#7048b5;border-color:#ded2f5}
+
+@media(max-width:720px){
+  .page-wrap{padding:8px}
+  .hero{padding:16px 14px;gap:12px}.hero h1{font-size:19px}
+  .stat-row{grid-template-columns:repeat(2,1fr);gap:8px}
+  .stat{padding:13px 12px}.stat .value{font-size:23px}
+  .card{margin-bottom:10px;border-radius:6px}
+  .title{padding:11px 12px 8px;font-size:14px}
+  .op-bar,.filter-bar{padding:9px 10px;gap:6px}
+  .op-bar input,.op-bar select,.filter-bar input,.filter-bar select{width:100%;min-width:0;max-width:none;flex:1 1 140px}
+  .op-bar button,.filter-bar button{flex:1 1 auto}
+  .filter-bar .fcount{margin-left:0;flex-basis:100%}
+  .table-scroll{max-height:none;overflow:auto;-webkit-overflow-scrolling:touch}
+  table{min-width:720px;font-size:12px}
+  th,td{padding:8px 9px}
+  button{height:36px}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+<!-- 风格增强层：橙色点缀/弹性缓动/按压反馈。整块删除即可回滚。 -->
+<style id="motion-layer">
+:root{--accent:#f45f30;--accent-soft:#fff3ee;--spring:cubic-bezier(.22,1.45,.36,1)}
+body{font-variant-numeric:tabular-nums}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.nav a{position:relative;transition:color .2s}
+.nav a.on{border-bottom-color:transparent}
+.nav a.on::after{content:"";position:absolute;left:14px;right:14px;bottom:-2px;height:2px;border-radius:2px;background:var(--accent);animation:ml-slide .42s var(--spring) both}
+@keyframes ml-slide{from{transform:scaleX(0);opacity:0}to{transform:scaleX(1);opacity:1}}
+.title::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--accent);margin-right:8px;vertical-align:middle;box-shadow:0 0 0 3px var(--accent-soft)}
+button{transition:transform .28s var(--spring),background-color .18s,border-color .18s,color .18s}
+button:not(:disabled):hover{transform:translateY(-1px)}
+button:not(:disabled):active{transform:scale(.97)}
+tbody button:hover,tbody button:active{transform:none}
+tbody tr{transition:background-color .15s}
+.stat:hover{transform:translateY(-2px)}
+.nav,.table-scroll{scrollbar-width:thin}
+.nav::-webkit-scrollbar,.table-scroll::-webkit-scrollbar{width:9px;height:9px}
+.nav::-webkit-scrollbar-thumb,.table-scroll::-webkit-scrollbar-thumb{background:#c9d3df;border-radius:6px}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+@media print{*,*::before,*::after{animation:none!important;transition:none!important;box-shadow:none!important;transform:none!important}}
+</style>
+</head>
+<body>
+<div class="page-wrap">
+  <nav class="nav">
+    <a href="/rehab-board">康复排班</a><a href="/rehab-patient-history">康复记录</a>
+    <a href="/rehab-clinical-admin">康复主数据</a>
+    <a href="/rehab-clinical-workbench" class="on">康复工单</a>
+  </nav>
+
+  <div class="hero">
+    <div>
+      <h1 id="hero-hi">上午好</h1>
+      <div class="sub" id="hero-sub">康复医学科 · 今日工作台</div>
+    </div>
+    <span class="spacer"></span>
+    <div class="who">
+      <label for="wbStaff">当前人员</label><select id="wbStaff" style="min-width:150px"></select>
+    </div>
+    <div class="today" id="wbToday"></div>
+  </div>
+
+  <!-- 统计卡片 -->
+  <div class="stat-row">
+    <div class="stat" id="stat-todo" title="我的未完成待办">
+      <div class="label">待办事项</div><div class="value" id="sv-todo">—</div>
+      <div class="foot">看待办 ›</div>
+    </div>
+    <div class="stat warn" id="stat-swap" title="待我确认的调班申请">
+      <div class="label">调班申请</div><div class="value" id="sv-swap">—</div>
+      <div class="foot">请在康复主数据处理 ›</div>
+    </div>
+    <div class="stat leave" title="当年剩余年假">
+      <div class="label">年假剩余</div><div class="value" id="sv-annual">—<small>天</small></div>
+      <div class="foot">当年额度 − 已排</div>
+    </div>
+    <div class="stat leave" title="有效期内剩余调休">
+      <div class="label">调休剩余</div><div class="value" id="sv-comp">—<small>天</small></div>
+      <div class="foot">有效期内未使用</div>
+    </div>
+  </div>
+
+  <!-- 统一待办列表：评定 + 治疗合并，单日单列表；默认当天，前后天按钮 / 日期过滤切换 -->
+  <div class="card">
+    <div class="title">待办列表 <span class="hint" style="font-weight:400;margin-left:8px">评定与治疗合并展示 · 默认当天，可用日期切换查看历史</span></div>
+    <div class="filter-bar">
+      <label>类型</label><select id="fKind"><option value="">全部</option><option value="tx">治疗</option><option value="as">评定</option></select>
+      <label>状态</label><select id="fStatus"><option value="">全部</option><option value="todo">待办</option><option value="doing">进行中</option><option value="done">已完成</option></select>
+      <label>日期</label>
+      <button class="ghost" id="wbPrevDay" title="前一天">‹ 前一天</button>
+      <input type="date" id="wbDate">
+      <button class="ghost" id="wbNextDay" title="后一天">后一天 ›</button>
+      <button class="ghost" id="wbToday">今天</button>
+      <label>关键词</label><input type="text" id="fKey" placeholder="住院号 / 就诊号 / 项目">
+      <button class="ghost" id="wbReload">刷新</button>
+      <span class="fcount" id="fCount"></span>
+    </div>
+    <div id="wbDays" style="padding:12px 14px"></div>
+  </div>
+
+  <!-- 辅助功能（保留，不占主列表） -->
+  <div class="card">
+    <div class="title">辅助操作 <span class="hint" style="font-weight:400;margin-left:8px">新增执行记录 / 人工选模板</span></div>
+    <div class="op-bar">
+      <span class="hint">新增执行记录（一次治疗）：病人住院id</span><input id="tx_eVisit" style="width:130px">
+      <span class="hint">医嘱项目id</span><input id="tx_eOrder" style="width:120px">
+      <span class="hint">住院号</span><input id="tx_ePid" style="width:110px">
+      <span class="hint">日期</span><input type="date" id="tx_eDate">
+      <button id="tx_btnAddExec">新增</button>
+    </div>
+    <div class="title" style="border-left-color:var(--accent);font-size:13px;margin-top:4px">未确定评定单 · 人工自由选模板（全部已发布模板）</div>
+    <div id="as_pickList"></div>
+    <div id="as_pickPager" class="rp-pager"></div>
+  </div>
+</div>
+<script>
+const B='/rehab/clinical';const $=id=>document.getElementById(id);
+function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+async function api(p,params,body){const opt=body?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{};
+ const q=params?'?'+new URLSearchParams(params).toString():'';const j=await(await fetch(B+p+q,opt)).json();
+ if(j.code!==20000)throw new Error(j.res||'失败');return j.data;}
+function today(){const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
+function dateOffset(base,days){const d=new Date(base+'T00:00:00');d.setDate(d.getDate()+days);
+ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');}
+function weekdayName(s){const d=new Date(s+'T00:00:00');return ['周日','周一','周二','周三','周四','周五','周六'][d.getDay()]||'';}
+// 查询效率：请求序号防竞态 + loading 态；写操作按钮禁用防重复提交。
+const _seq={};
+function guard(key,btn){const my=(_seq[key]=(_seq[key]||0)+1);if(btn)busy(btn,true);
+  return {live:()=>my===_seq[key],done:()=>{if(my===_seq[key]&&btn)busy(btn,false);}};}
+function busy(btn,on){btn.disabled=on;if(on){btn.dataset.t=btn.textContent;btn.textContent='处理中…';}
+  else if(btn.dataset.t){btn.textContent=btn.dataset.t;delete btn.dataset.t;}}
+const TYPE={assessment_initial:'首次评定',assessment_mid:'中期评定',assessment_final:'末期评定',assessment_unsigned:'待签名',template_pick:'待选模板',need_review:'待复核',swap_request:'调班申请'};
+const STATUS={todo:'待办',doing:'进行中',done:'已完成',overdue:'已逾期'};
+const STATUS_TONE={todo:'y',doing:'i',done:'g',overdue:'r'};
+
+/* ---------------- 顶部：人员 / 日期 / 问候 ---------------- */
+let _staffId=0,_staffName='';
+function greet(){const h=new Date().getHours();return h<6?'夜班好':h<12?'上午好':h<14?'中午好':h<18?'下午好':'晚上好';}
+async function loadStaff(){
+  const j=await(await fetch('/rehab/staff')).json();
+  if(j.code!==20000)throw new Error(j.res||'人员加载失败');
+  const rows=(j.data&&j.data.rows)||[];
+  const sel=$('wbStaff');
+  const opts=rows.map(s=>'<option value="'+s.staff_id+'">'+esc(s.staff_name)+'（'+esc(s.dept_code==='12496'?'一部':'二部')+'·'+(s.role==='therapist'?'治疗':'评估')+'）</option>').join('');
+  sel.innerHTML=opts||'<option value="">无人员档案</option>';
+  if(rows.length){_staffId=Number(rows[0].staff_id);_staffName=rows[0].staff_name;sel.value=String(_staffId);}
+}
+function applyHero(){
+  $('hero-hi').textContent=greet()+'，'+(_staffName||'同事');
+  $('hero-sub').textContent='康复医学科 · 今日工作台';
+  const d=$('wbDate').value||today();
+  $('wbToday').textContent=d+' '+weekdayName(d);
+}
+
+/* ---------------- 数据加载：统计 + 治疗分配 + 评定待办 ---------------- */
+let _allRows=[];   // 归一化后的全部待办（治疗 + 评定）
+async function loadAll(){
+  if(!_staffId){uiAlert('请先选择人员');return;}
+  const g=guard('wb',$('wbReload'));
+  const base=$('wbDate').value||today();
+  try{
+    const [wb,tasks]=await Promise.all([
+      api('/workbench',{staff_id:_staffId,date:base,days:4,end_date:dateOffset(base,1)}),
+      api('/tasks',{assignee:_staffName,status:''})
+    ]);
+    if(!g.live())return;
+    const s=wb.stats||{};
+    $('sv-todo').textContent=s.todo||0;
+    $('sv-swap').textContent=s.swap_pending||0;
+    $('sv-annual').innerHTML=(s.annual_leave_days||0)+'<small>天</small>';
+    $('sv-comp').innerHTML=(s.comp_leave_days||0)+'<small>天</small>';
+    if(s.staff_name)_staffName=s.staff_name;
+    // 单日视图：治疗与评定都只保留选中日当天；workbench 多取一天仅供“后一天”即时切换。
+    const treat=(wb.rows||[]).map(r=>({
+      kind:'tx',date:String(r.assign_date||'').slice(0,10),slot:r.slot_label||'',
+      patient_id:r.patient_id||'',visit_no:r.visit_no||'',item:r.item_name||'-',
+      patient_name:r.patient_name||'',dept_name:r.dept_name||'',ward_name:r.ward_name||'',bed_no:r.bed_no||'',
+      gender:r.gender||'',age:r.age||'',
+      status:r.treated?'done':'todo',statusLabel:r.treated?'已治疗':'未治疗',
+      statusTone:r.treated?'g':'y',
+      treatRecord:!!r.treat_record,assessDone:!!r.assess_done,
+      remark:r.source||'',refId:r.assign_id,refDate:r.assign_date
+    }));
+    const assess=(tasks.rows||[]).map(t=>{
+      const due=String(t.due_at||'').slice(0,10)||base;
+      const st=t.status||'todo';
+      return {
+        kind:'as',date:due,slot:String(t.due_at||'').slice(11,16)||'',
+        patient_id:t.patient_id||'',visit_no:t.visit_no||'',item:TYPE[t.type]||t.type||'-',
+        patient_name:t.patient_name||'',dept_name:t.dept_name||'',ward_name:t.ward_name||'',bed_no:t.bed_no||'',
+        gender:t.gender||'',age:t.age||'',
+        status:st,statusLabel:STATUS[st]||st,statusTone:STATUS_TONE[st]||'',
+        treatRecord:null,assessDone:null,remark:t.remark||'',refId:t.task_id,refDate:'',
+        srcType:t.source_type||'',srcId:String(t.source_id||''),ttype:t.type||''
+      };
+    }).filter(r=>r.date===base);
+    _allRows=treat.concat(assess).filter(r=>r.date===base);
+    renderFiltered();
+    applyHero();
+    loadPicks();
+  }catch(e){if(g.live())uiAlert(e.message);}
+  finally{g.done();}
+}
+
+/* ---------------- 过滤 + 按日分组渲染 ---------------- */
+function filteredRows(){
+  const kind=$('fKind').value,status=$('fStatus').value,key=$('fKey').value.trim().toLowerCase();
+  return _allRows.filter(r=>{
+    if(kind&&r.kind!==kind)return false;
+    if(status&&r.status!==status)return false;
+    if(key&&![r.patient_id,r.visit_no,r.item,r.remark,r.patient_name,r.dept_name,r.ward_name,r.bed_no].some(x=>String(x||'').toLowerCase().indexOf(key)>=0))return false;
+    return true;
+  });
+}
+function docCell(r){
+  if(r.kind!=='tx')return '<td class="cell-status">'+esc(r.remark||'-')+'</td>';
+  const rec=r.treatRecord?'<span class="dot ok"></span>已写':'<span class="dot wait"></span>未写';
+  const ass=r.assessDone?'<span class="dot ok"></span>已写':'<span class="dot wait"></span>未写';
+  return '<td class="cell-status">'+rec+' / '+ass+'</td>';
+}
+function tableHead(){return '<div class="table-scroll"><table><thead><tr>'+
+  '<th>类型</th><th>日期</th><th>时段</th><th>患者</th><th>性别</th><th>年龄</th><th>科室</th><th>病区</th><th>床号</th>'+
+  '<th>住院号</th><th>病人住院id</th><th>项目</th>'+
+  '<th>状态</th><th>治疗记录/评估单</th><th>操作</th></tr></thead><tbody class="wb-day-body"></tbody></table></div>'+
+  '<div class="rp-pager wb-day-pager"></div>';}
+let _wbDayPager=null;
+function renderFiltered(){
+  const rows=filteredRows(),base=$('wbDate').value||today();
+  $('fCount').textContent=base+' · 共 '+rows.length+' 条待办';
+  const box=$('wbDays');
+  const row=r=>{
+    const kindTag=r.kind==='tx'?'<span class="kind-tag tx">治疗</span>':'<span class="kind-tag as">评定</span>';
+    const who=esc(r.patient_name||'—');
+    const gender=esc(r.gender||'—'),age=esc(r.age||'—');
+    const src=esc(r.dept_name||'—');
+    const ward=esc(r.ward_name||'—');
+    const bed=esc(r.bed_no||'—');
+    const pid=encodeURIComponent(r.patient_id||'');
+    const ops=[];
+    // 未写的治疗记录 / 评估单：一键跳到康复记录对应患者，直接展开新增单据并预选类型。
+    if(r.kind==='tx'&&!r.treatRecord)
+      ops.push('<a class="ghost" href="/rehab-patient-history?patient_id='+pid+'&tab=docs&new=log">补记录</a>');
+    if(r.kind==='as'&&r.status!=='done'){
+      ops.push('<a class="ghost" href="/rehab-patient-history?patient_id='+pid+'&tab=docs&new=assessment">写评定</a>');
+      // 未确定模板的评定单：医生从全部已发布模板中自由选定。
+      if(r.ttype==='template_pick'||r.ttype==='need_review')
+        ops.push('<button class="ghost" onclick="pickTpl(\''+esc(r.srcId)+'\',\''+pid+'\',this)">选模板</button>');
+      ops.push('<button class="ghost" onclick="doneAs('+r.refId+',this)">完成</button>');
+    }
+    else if(r.kind==='tx'&&r.status==='todo')
+      ops.push('<button class="ghost" onclick="swapTx('+r.refId+',\''+esc(r.refDate)+'\',this)">调换</button>');
+    if(!ops.length)ops.push('-');
+    return '<tr><td>'+kindTag+'</td><td>'+esc(r.date)+'</td><td>'+esc(r.slot||'-')+'</td>'+
+      '<td>'+who+'</td><td>'+gender+'</td><td>'+age+'</td><td>'+src+'</td><td>'+ward+'</td><td>'+bed+'</td>'+
+      '<td>'+esc(r.patient_id)+'</td><td>'+esc(r.visit_no)+'</td><td>'+esc(r.item)+'</td>'+
+      '<td><span class="badge '+r.statusTone+'">'+esc(r.statusLabel)+'</span></td>'+
+      docCell(r)+'<td>'+ops.join(' ')+'</td></tr>';
+  };
+  const emptyRow='<tr><td colspan="15" class="empty">'+esc(base)+'（'+weekdayName(base)+'）无待办</td></tr>';
+  // 表格骨架只建一次，后续用 setRows 刷新，避免每次重建 DOM 导致分页器实例失效。
+  if(!box.querySelector('.wb-day'))box.innerHTML='<div class="wb-day">'+tableHead()+'</div>';
+  const tbody=box.querySelector('.wb-day-body'),pager=box.querySelector('.wb-day-pager');
+  if(window.RehabPager){
+    if(_wbDayPager)_wbDayPager.setRows(rows);
+    else _wbDayPager=window.RehabPager.create({mount:tbody,pager:pager,rows:rows,compact:true,
+      empty:emptyRow,render:row});
+    // setRows 不更新 empty 文案，这里同步当前日期的空态提示。
+    if(!rows.length)tbody.innerHTML=emptyRow;
+  }else{
+    tbody.innerHTML=rows.length?rows.map(row).join(''):emptyRow;
+    pager.innerHTML='';
+  }
+}
+
+/* ---------------- 操作：完成评定 / 发起调换 / 新增执行记录 ---------------- */
+async function doneAs(id,btn){
+  if(!await uiConfirm('确认将该评定待办标记为已完成？'))return;
+  if(btn)busy(btn,true);
+  try{await api('/task/close',{},{task_id:id,confirm:'true',operator:_staffName||'评估师'});loadAll();}
+  catch(e){uiAlert(e.message);if(btn)busy(btn,false);}}
+async function swapTx(id,date,btn){const to=await uiPrompt('接收人 staff_id：');if(!to)return;
+  if(btn)busy(btn,true);
+  try{await api('/swap/request',{},{assign_ids:[id],assign_date:date,to_staff:to,confirm:'true',operator:_staffName||'治疗师'});uiAlert('已发起调换');loadAll();}
+  catch(e){uiAlert(e.message);if(btn)busy(btn,false);}}
+async function addExecTx(){
+  const body={visit_no:$('tx_eVisit').value.trim(),his_order_id:$('tx_eOrder').value.trim(),patient_id:$('tx_ePid').value.trim(),
+    treat_date:$('tx_eDate').value,confirm:'true',operator:_staffName||'治疗师'};
+  if(!body.visit_no||!body.treat_date){uiAlert('病人住院id与日期必填');return;}
+  busy($('tx_btnAddExec'),true);
+  try{await api('/execution/add',{},body);uiAlert('已新增执行记录');loadAll();}
+  catch(e){uiAlert(e.message);}
+  finally{busy($('tx_btnAddExec'),false);}
+}
+
+/* ---------------- 辅助：未确定评定单 · 从全部已发布模板自由选定 ---------------- */
+let _pickPager=null,_publishedTpls=[];
+// 拉取全部已发布模板（sheet_code + 名称），供「未确定评定单」自由选择。
+async function loadPublishedTemplates(){
+  try{
+    const j=await(await fetch('/rehab/forms/bootstrap')).json();
+    if(j.code!==20000)return;
+    const seen={};
+    _publishedTpls=(j.data&&j.data.templates||[]).filter(t=>t.status==='published'&&!t.deleted).map(t=>{
+      if(seen[t.sheet_code])return null;seen[t.sheet_code]=1;
+      return {code:t.sheet_code,name:t.name||t.sheet_code};
+    }).filter(Boolean);
+  }catch(e){_publishedTpls=[];}
+}
+function tplOptions(selected){
+  const opts=_publishedTpls.map(t=>'<option value="'+esc(t.code)+'"'+(t.code===selected?' selected':'')+'>'+esc(t.name)+'（'+esc(t.code)+'）</option>').join('');
+  return '<option value="">请选择模板</option>'+opts;
+}
+// 待办列表行内「选模板」：用极简弹层从全部已发布模板中选择并写回评定单。
+function pickTpl(assessId,patientId,btn){
+  if(!assessId){uiAlert('该待办未关联评定单，请在下方「人工选模板」区处理');return;}
+  const wrap=document.createElement('div');
+  wrap.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,.35);z-index:9999;display:flex;align-items:center;justify-content:center';
+  wrap.innerHTML='<div style="background:#fff;border-radius:8px;padding:20px 22px;width:min(440px,92vw);box-shadow:0 8px 30px rgba(0,0,0,.2)">'+
+    '<div style="font-size:15px;font-weight:600;margin-bottom:6px">为评定单 #'+esc(assessId)+' 选定模板</div>'+
+    '<div class="hint" style="margin-bottom:12px">住院号 '+esc(patientId||'—')+' · 从全部已发布模板中选择</div>'+
+    '<select id="pkTpl" style="width:100%">'+tplOptions('')+'</select>'+
+    '<div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px">'+
+    '<button class="ghost" id="pkCancel">取消</button><button id="pkOk">确定</button></div></div>';
+  document.body.appendChild(wrap);
+  const close=()=>wrap.remove();
+  wrap.addEventListener('click',e=>{if(e.target===wrap)close();});
+  $('pkCancel').onclick=close;
+  $('pkOk').onclick=async()=>{
+    const code=$('pkTpl').value;
+    if(!code){uiAlert('请选择模板');return;}
+    busy($('pkOk'),true);
+    try{await api('/assessment/pick-template',{},{assessment_id:Number(assessId),template_code:code,confirm:'true',operator:_staffName||'评估师'});close();loadAll();}
+    catch(e){uiAlert(e.message);busy($('pkOk'),false);}
+  };
+}
+async function loadPicks(){
+  const g=guard('picks');
+  try{
+    if(!_publishedTpls.length)await loadPublishedTemplates();
+    const d=await api('/assessments',{need_review:0});
+    if(!g.live()) return;
+    const picks=(d.rows||[]).filter(a=>a.reason==='unresolved'||a.pick_mode==='manual'||a.need_review);
+    const render=a=>{
+      const cands=(a.template_candidates||'').split(',').filter(Boolean);
+      const optHtml=tplOptions(cands[0]||'');
+      const recommended=cands.length?'<span class="hint">推荐：'+esc(cands.join('、'))+'</span>':'';
+      return '<div class="pick-row"><span>评定单 #'+a.assessment_id+' · '+esc(a.kind==='special'?a.special_type:'通用')+
+        ' · 住院号 '+esc(a.patient_id)+' '+recommended+'</span><select id="sel'+a.assessment_id+'">'+optHtml+'</select>'+
+        '<button onclick="pickAs('+a.assessment_id+',this)">确定</button></div>';
+    };
+    if(!picks.length){$('as_pickList').innerHTML='<div class="empty">暂无待选模板的评定单</div>';if(_pickPager)_pickPager.setRows([]);return;}
+    if(window.RehabPager){
+      if(_pickPager)_pickPager.setRows(picks);
+      else _pickPager=window.RehabPager.create({mount:'as_pickList',pager:'as_pickPager',rows:picks,render:render});
+    }else{
+      $('as_pickList').innerHTML=picks.map(render).join('');
+    }
+  }catch(e){if(g.live()) $('as_pickList').innerHTML='<div class="empty">'+esc(e.message)+'</div>';}
+}
+async function pickAs(id,btn){
+  const code=$('sel'+id).value;
+  if(!code){uiAlert('请选择模板');return;}
+  if(btn)busy(btn,true);
+  try{await api('/assessment/pick-template',{},{assessment_id:id,template_code:code,confirm:'true',operator:_staffName||'评估师'});uiAlert('已选定模板');loadAll();}
+  catch(e){uiAlert(e.message);if(btn)busy(btn,false);}
+}
+
+/* ---------------- 事件绑定 / 初始化 ---------------- */
+$('wbReload').onclick=loadAll;
+$('fKind').onchange=renderFiltered;
+$('fStatus').onchange=renderFiltered;
+$('fKey').oninput=renderFiltered;
+$('tx_btnAddExec').onclick=addExecTx;
+$('wbStaff').addEventListener('change',e=>{_staffId=Number(e.target.value)||0;_staffName=e.target.selectedOptions[0]?e.target.selectedOptions[0].text.split('（')[0]:'';loadAll();});
+function gotoDate(d){$('wbDate').value=d;applyHero();loadAll();}
+$('wbDate').addEventListener('change',()=>{applyHero();loadAll();});
+$('wbPrevDay').addEventListener('click',()=>gotoDate(dateOffset($('wbDate').value||today(),-1)));
+$('wbNextDay').addEventListener('click',()=>gotoDate(dateOffset($('wbDate').value||today(),1)));
+$('wbToday').addEventListener('click',()=>gotoDate(today()));
+$('stat-todo').addEventListener('click',()=>{$('fKind').value='as';$('fStatus').value='todo';renderFiltered();});
+$('stat-swap').addEventListener('click',()=>{uiAlert('调班申请请到「康复主数据 → 分配与调换」处理');});
+(function(){
+  $('tx_eDate').value=today();$('wbDate').value=today();
+  applyHero();
+  loadStaff().then(()=>{loadAll();}).catch(e=>{/* 人员加载失败仍可手动查询 */});
+})();
+</script>
+</body>
+</html>

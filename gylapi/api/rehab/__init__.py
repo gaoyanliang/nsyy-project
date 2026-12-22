@@ -10,8 +10,8 @@
 - 所有排班/调休/日历行带 batch_id，历史回填默认演练，显式确认才写库，
   同批次重跑在一个事务内替换旧行，可追溯且不产生重复数据。
 
-文件职责：config 常量 / calendar_data 国务院节假日 / service 纯算法 /
-store 参数化 SQL / importer 名单归一化 / backfill 历史回填 / router HTTP 接口。
+目录按 4 个页面划分：schedule 排班 / workbench 工单 / master 主数据 / record 记录；
+data 存放数据与导入脚本，sql 存放建表及修复脚本；config 与 clinical_config 为跨页配置，common 为共用请求约束。
 """
 
 from __future__ import annotations

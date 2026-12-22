@@ -2,7 +2,20 @@
 
 适用范围：`gylapi/api/rehab`（康复治疗一部 `12496` / 康复治疗二部 `12497`），排班最小单位为半天。
 本文记录 2026-12-10 调整后的**调休**与**年假**规则，以及配套的历史数据回填口径与验收结果。
-代码依据：`config.py` / `service.py` / `store.py` / `sql/rehab_schema.sql`。
+代码依据：`schedule/service.py` / `schedule/store.py` / `sql/rehab_schema.sql`。
+
+## 目录结构（按 4 个页面归类）
+
+| 目录 | 对应页面 | 主要内容 |
+|---|---|---|
+| `schedule/` | 康复排班 | 人员名单、节假日、排班生成/编辑、历史回填与路由 |
+| `workbench/` | 康复工单 | 个人工作台、待办、治疗分配与调换 |
+| `master/` | 康复主数据 | 文书模板/导入、评定映射、治疗项目主数据 |
+| `record/` | 康复记录 | 就诊/医嘱/计划/执行/评定/签名/作废、历史患者与文书记录、评估对比 |
+| `data/` | 共用数据 | 名单、文书样本、导入/回填脚本与报告 |
+| `sql/` | 共用 SQL | 建表、修复脚本与表说明 |
+
+`config.py`、`clinical_config.py`、`common.py` 位于包根，为跨页面共用配置与请求/错误约束；原 `clinical/`、`forms/` 已按职责拆入上述目录，接口 URL 不变。
 
 ## 一、基础口径（理解调休/年假的前提）
 
@@ -77,10 +90,10 @@
 演练与写入命令（区间末日取 2027-01-03，把 2026 年最后一周 12/28~1/3 补齐；元旦按节假日、1/2-1/3 按自然周末）：
 
 ```bash
-GYL_CONFIG_FILE="$PWD/config/gyl.env.local" python -m gylapi.api.rehab.backfill \
+GYL_CONFIG_FILE="$PWD/config/gyl.env.local" python -m gylapi.api.rehab.schedule.backfill \
   --start 2025-01-01 --end 2027-01-03
 
-GYL_CONFIG_FILE="$PWD/config/gyl.env.local" python -m gylapi.api.rehab.backfill \
+GYL_CONFIG_FILE="$PWD/config/gyl.env.local" python -m gylapi.api.rehab.schedule.backfill \
   --write --start 2025-01-01 --end 2027-01-03
 ```
 
@@ -102,13 +115,83 @@ GYL_CONFIG_FILE="$PWD/config/gyl.env.local" python -m gylapi.api.rehab.backfill 
 | 值班公平性 | 129 个自然人全覆盖，每人 11–18 个半天 |
 | 年假 | 2026 年每人 3–10 个半天（年中入职者较少） |
 
+## 四·补、节假日数据自动同步
+
+节假日是 `calendar_data.py` 的模块级不可变常量，运行时零网络依赖（多 worker 共享同一副本）。
+每年国务院公布次年放假安排后，用 `sync_calendar.py` 离线更新常量文件；服务进程本身不联网：
+有外网的运维机用 `--fetch` 拉取，内网机器把 holiday-cn 的 `{年}.json` 摆渡进来用 `--file` 读，效果相同。
+数据源为 [NateScarlet/holiday-cn](https://github.com/NateScarlet/holiday-cn)（GitHub Actions 每日抓国务院公告，自动发版）。
+
+```bash
+# 演练（不写文件，打印换算后的放假区间/补班日）
+python -m gylapi.api.rehab.schedule.sync_calendar --fetch --years 2027
+python -m gylapi.api.rehab.schedule.sync_calendar --file /data/holiday-cn/2027.json --years 2027
+
+# 确认无误后写回常量文件（自动备份到 .workbuddy/backup/calendar/calendar_data.py.bak）
+python -m gylapi.api.rehab.schedule.sync_calendar --fetch --years 2027 --write
+```
+
+要点：
+- 换算规则：`isOffDay=true` 的连续同节日合并成区间，`isOffDay=false` 为调休补班日；跨年日期按实际年份归属（同时读前后各一年兜底）。
+- 校验：放假区间数 >=6、含元旦/春节/劳动节/国庆节、区间不重叠、补班日不落在假期内；不通过直接报错，不用空数据覆盖。
+- 只覆盖本次 `--years` 的年份，其余年份原样保留，部分同步不会误删历史数据。
+- `calendar_data.py` 是模块级常量，**写回后需重启服务**才生效（与静态 HTML 缓存一致）。
+- 拉取兜底年份（如尚末公布的次年）404 会自动忽略，仅目标年缺失才报错。
+- 2027 全年安排国务院已于 2026-11-05 公布（国办发明电〔2026〕10号）；当前常量仅录了元旦 1/1，可用上述命令补齐（会改变 2027 年排班口径，但现有回填数据只到 2027-01-03，不受影响）。
+
 ## 五、上线前置
 
-1. 在目标库执行 `gylapi/api/rehab/sql/rehab_schema.sql`，其中包含 `rehab_staff.annual_leave_days` 加列、`rehab_change_log` 审计表、`rehab_admin` 管理员表（含 `his_account`，种子王辉 0395 / 刘春敏 0392 / 崔世阳留空）与三位种子管理员。
+1. 在目标库执行 `gylapi/api/rehab/sql/rehab_schema.sql`，其中包含 `rehab_staff.annual_leave_days` 加列、`rehab_change_log` 审计表、`rehab_admin` 管理员表（含 `his_account`/`oa_username`/`emp_nub`，种子王辉 0395 / 刘春敏 0392 / 崔世阳 0408）与三位种子管理员。脚本末尾的幂等 ALTER 会为存量库补 `oa_username`/`emp_nub` 列与索引，可重复执行。OA 嵌入后写接口可传 `his_account`/`oa_username`/`emp_nub` 辅助键，与 `operator` 姓名任一命中 `rehab_admin` 即放行（`store.is_admin`，空值不参与匹配）；`admin` 账号不入库、直接放行全部权限。
 2. 重新回填 2025–2026 历史数据（先演练确认统计，再 `--write`）。
 3. 后端有改动需重启服务；静态页刷新即可。
 
 ## 六、相关文件与验证
 
 - 规则常量与科室编码：`config.py`；纯算法与调休窗口：`service.py`；落库、人工联动与审计：`store.py`；表结构：`sql/rehab_schema.sql`；测试：`tests/test_rehab.py`。
-- 验证命令：`python -m pytest gylapi -q`（当前 248 passed）、`python -m compileall -q gylapi`、前端脚本 `node --check`。
+- 验证命令：`python -m pytest gylapi -q`（当前 278 passed）、`python -m compileall -q gylapi`、前端脚本 `node --check`。
+
+## 七、电子文书（模板化第一版）
+
+同源页面：`/rehab-forms-board`（排班页右上角「电子文书」入口）。与排班共用 `GYL_FEATURE_REHAB` 开关和 compact 契约，不新增 feature flag，不配 `GYL_FORWARD_*`。
+
+### 存储模型
+
+- `rehab_form_template`：模板按 `sheet_code + version` 不可变存储，`schema_json` 描述页面/块/表格单元格（`r/c/rowSpan/colSpan`）/内嵌字段（`key/type/options/bind/show_if/computed`）/动态行。`template_type=his/custom` 区分 HIS docx 导入与自定义新建/复制：未显式指定时按 `source_hash` 自动判定，模板列表可筛选并在「改名/备注」中修改。发布新版本后旧记录仍按旧 `form_version` 渲染。
+- `rehab_form_session` + `rehab_form_record`：按患者/就诊建立会话，填写值以字段 key 存 `values_json`；提交后只读，再修改产生新 `revision`。`record.signed_at/signed_by` 保存签名留痕，`status=signed` 同步会话。`record.period` 区分评定时间分期（`''` 普通单 / `initial` 初期 / `mid` 中期 / `final` 末期），同一会话同一模板可存三份独立单，唯一键为 `(session_id, template_id, period, revision)`。所有写操作与审计在同事务内落 `rehab_change_log`。
+- `rehab_form_preset_pref`：评分预设覆盖/收藏全科共享（`pref_key=score_override/favorite`），替代浏览器 localStorage，换电脑/换人仍一致；localStorage 仅作离线缓存与降级。
+- 建表脚本：`sql/rehab_forms_schema.sql`（已从 `forms/sql/` 归拢到 rehab 统一 sql 目录；`CREATE TABLE IF NOT EXISTS` + 幂等 ALTER，可重复执行）。**升级存量库须重跑该脚本**：补 `rehab_form_template.template_type`（默认 `his`）与索引、`rehab_form_record.period` 列并把唯一键扩为含 `period`，同时建 `rehab_form_preset_pref`、补 `rehab_form_record.signed_at/signed_by`。存量记录自动取 `period=''`，按普通单语义继续读写，不受影响。
+
+### 使用流程
+
+1. 管理员在「模板设计」页从下拉选 docx 原单 →「导入草稿」。转换器只读解析 `word/document.xml`：保留 gridSpan/vMerge、tblGrid 列宽、单元格居中/加粗和 Word 软回车；`☐` 勾选与下划线填空转成带稳定 key 的字段。带「评定时间 □初期评定 □中期评定 □末期评定」三个勾选项的评定单**仍是一份模板、不再拆块**：转换器写 `sheet.period_mode='assess_time'` 和 `period_fields`，填单页按期别显示三个 Tab，同一患者会话下初期/中期/末期各存一份独立记录（`period=initial/mid/final`），保存自动勾当前期、取消另两期。未带这三勾选项的存量版式仍沿用旧逻辑：神经/妇产/脊髓/帕金森的「初期/中期/末期康复评定」合并为**一份评估单**（`sheet.stages=initial/mid/final`，每段 `block.stage` 独立）；骨科、疼痛按标题行拆成共用表头 + 三段，设计器「操作 → 阶段内容复制」因此可用；心脏拆出患者信息/康复评估/康复治疗。字段 key 沿用原始行号，三段互不重复。连续「姓名/性别/年龄…」填空行按两个标签一组自动换行，留足填写空间。
+2. 在网格上校对：从左侧控件库拖字段到单元格；已放置字段可拖动换格；支持向右/向下合并、拆分、增删行列、改单元格文字、居中/加粗切换，右侧属性面板可改对齐、文字、类型/选项/HIS 绑定/条件/计算。单元格文字可直接回车换行，也可把「换行符」拖到任意字段/文字前或后（悬停时显示红色插入线；不在元素上时按光标就近定位），不再只能追加到末尾；旧草稿可用「按标签补填空」一键为「姓名 / 性别 / …」每个标签补独立填空并自动两列换行。基础控件库新增「评分单选 0-4」（`○0 ○1 ○2 ○3 ○4` 圆圈单选，带字段名、不折行、设计态所见即所得），拖入即可搭 Berg 这类单项评分行。密集行导入时自动每 4 项换行，设计态换行显示为可点击删除的 `↵`。「单元格操作」工具栏移到画布上方并固定在顶部；Ctrl/Shift 点选多格后可「合并所选多格」，误加的字段/行可点「删当前字段 / 删当前行」删除，已有字段可点「复制当前字段」就地复制；docx 导入的普通文字是静态段，点选后可在右侧属性面板改文字、删除或「转成文本填空」，左侧控件库与右侧属性面板滚动时固定，长表格不会丢失操作入口。docx 导入的空白行点击即可选中，不会误加新行。
+   - **标签与填空去重**：「姓名：」这类静态标签后生成的填空字段带 `no_label=true`（设计态显示 `＿＿`、填写态不再重复显示字段名）；属性面板「隐藏字段名」可手动切换，旧草稿生成的字段也可勾选。
+   - **一行多项间隔**：字段 `gap`（右侧间隔 px）用于表头这类一行多填空的间距调整，导入默认 12px，属性面板「右侧间隔」可改。
+   - **图片字段**：填写态可点文件框上传图片，前端压缩为 JPEG dataURL（最长边 1000px）存入填写值并可删除；属性面板「图片位置」支持相对标签的上/下/左/右布局。
+   - **清理无用内容**：选中单元格后可用「清理空白文字段」（删纯空白静态段）或「清空本格内容」（删全部字段/文字）。
+   - **单元格就地操作**：点选单元格后在其上方出现快捷条（合并右/下/所选、拆分、上下插行、删行、加列）；右键单元格打开完整菜单（含复制/粘贴、改文字、居中）。按钮按当前状态置灰（右侧/下方无格、非合并格等），左侧「操作」页显示当前行列位置且保留全部按钮。向下合并只并入同列格、保留下方行其它列内容，合并后保持选中可连续操作；列宽把手命中区加宽到 12px，拖拽时高亮，气泡条随画布滚动用 `requestAnimationFrame` 重定位。
+   - **一次导入多张草稿**：下拉「草稿单据」逐张校对、逐张保存容易漏；点工具栏「保存全部草稿」可串行一次落库（当前正在编辑的那张用含改动的 `state.draft`，其余按原始草稿），导入时也会清空上一次的模板归属，避免保存串到旧模板。
+   - **整段/整块复制（通用）**：「操作」栏可逆序切换「按阶段段名 / 按表格块」。复制统一管线 `源片段 → 深拷贝 → 克隆时重生成全部字段 key（并显示条件/计算/HIS 引用同步改写）→ 追加到目标`，**保留目标原有内容**，可撤销。段名自由：面板可增删段名、点段名改名（同步所有块）、单元格属性「所属段名」可给任意块指定中文段名，留空=表头/公共块不参与段复制。字段 key 在克隆阶段一次性重建（借鉴 BlockNote/Plate/ProseMirror），避免"重复节点出现在原件之前"时误改原 key。**选择可见 + 按行复制**：画布每个块包 `.canvas-block[data-canvas-block]`，选中源/目标后加 `copy-src`（蓝实线+角标）/`copy-dst`（绿虚线+角标）并滚动定位，阶段模式整段高亮；「按表格块」模式列出源块全部行供勾选（默认全选、全选/清空），选中行对应 `td` 加 `copy-src-row` 淡蓝底，`doBlockCopy()` 只复制选中行、重映射行号后再走 key 重建管线，空选拒绝复制；面板内附「阶段/表格块」定义说明。**生命周期**：`copyHighlightOn` 仅在选择复制参数时开启，点画布/侧栏、切 tab、完成复制、载入、撤销/重做、预览、Escape 均清除；`qbSuspended` 在焦点转侧栏时挂起单元格快捷条，滚动/resize/重绘不复活，点画布恢复。**点空白取消选中**：canvas click 未命中 `td` 时调 `clearCellSelection()`，清空 `state.selected`/multi/partMulti，行工具条（↑↓✕）、快捷条、复制高亮一并收起，点单元格可立即重新选中。
+3. 「保存草稿」生成新 version →「预览」打开 A4 纵向纸张视图（210×297mm、按模板页边距渲染，所见即打印）→「发布版本」。发布后「在线填单」页可新建/查询会话、选已发布单据填写、保存、提交、打印。多阶段评估单用「填写阶段」切换初期/中期/末期：每次只编辑当前段，已填阶段读回后与新阶段合并保存，打印时三个段同页呈现。**简单记录单**：导入「表头 + 空白记录行」的 docx（如 10 器械训练评定记录表）时自动识别为记录单，生成模板后直接载入设计器校对，不再跳到填单页；填单页下拉按「记录单 / 评估单」分组，点「新增今日记录」按日期追加行；默认 3 行只是初次加载的空白行，点任意行「删」会删除该行并前移后续数据，可删到 0 行，行数为 0 时仍可重新新增；打印与历史预览显示当时全部记录行。基本信息按 docx 原始空格拆成独立字段（科室/姓名/性别/年龄/住院号单行框，诊断/主要问题多行框），编辑态带边框便于识别，预览/打印保留 Word 下划线；旧结构重新导入同一 docx 即更新。**记录单纳入模板列表统一管理**：列表带「记录单」badge、创建/编辑时间，可软删除/恢复/改名备注；「载入编辑」进设计器改字段（识别 `kind=log` 后保存按钮变「保存新版本」、隐藏发布按钮、禁用会刷版本的后端定时自动保存），保存走 `/rehab/forms/log/structure` 新建发布版本。设计器工具栏「编辑记录列」或点击下方记录表列名可打开结构弹窗，改上方字段名/类型、增删字段，改记录列名、增删列（首列日期不可删），先应用到设计稿，再点「保存新版本」；填单页另有同名快捷弹窗直接保存为新发布版本。新单据用新结构、历史单子按原版本渲染；字段 key 恒定所以改名称不丢值，docx 重新导入也不会覆盖自定义版本。**模板复制**：列表每行「复制」（评估单/记录单均可，已删除行除外）经 `POST /rehab/forms/template/copy`（管理员 + confirm）生成独立新单据：新 `sheet_code`（原前缀 + `_cp` 随机码）、字段 key 及 `show_if/computed/bind` 引用前缀同步替换、名称加「（副本）」、v1 草稿待编辑发布，原模板及历史不变。
+4. 命令：`GET /rehab/forms/bootstrap`、`GET /rehab/forms/import/list`、`POST /rehab/forms/import`、`POST /rehab/forms/log/import`、`POST /rehab/forms/log/structure`、`POST /rehab/forms/template/save|publish`、`GET /rehab/forms/session|record`、`POST /rehab/forms/session/create`、`POST /rehab/forms/record/save|submit`。写接口均需 `confirm=true`；模板导入/保存/发布/记录单生成需管理员，填单保存只需操作人非空。
+5. docx 目录默认 `gylapi/api/rehab/data/康复文书2026年12月`，可用 `GYL_REHAB_FORMS_DOCX_DIR` 覆盖；导入只允许该目录下的 `.docx` 文件名，不接受路径。
+
+### 统计报表（方案已记录，未实现）
+
+- 沿用现有 MySQL 8，不引入 PostgreSQL（调研中的 PostgreSQL 项目只作方法论参考）。
+- 当前所有填写值存在 `rehab_form_record.values_json`，适合「按患者/单据取回整张单子」，不适合按字段值做报表：字段值无索引，只能全表扫 + 解析 JSON；动态行 key 带行号（如 `d1#0`），逐行统计更困难。
+- 已确定采用**双轨**：写入轨（原 `values_json` 与保存/提交逻辑）完全不动；读取轨另建 `rehab_form_report` 宽表 + `rehab_form_report_item` 动态行子表，用 cron 增量投影（每 5 分钟，以 `updated_at` 为游标，不扫全量；字段新增靠 schema 的 `reportable` 标记幂等加列，`--rebuild` 才做全量重建/回填）。过渡期可只给少量固定字段加 `VIRTUAL` 生成列 + 二级索引，SQL 写法不变即可消除全表扫。
+- 口径固定为：只统计已提交/已签名、每个会话+单据只取最新 revision，草稿不计。
+- **统计字段尚未确定**，代码/表结构均未改动；完整方案、落地顺序与不采用方案的原因见根目录 `data/HANDOVER.md` 5.3。
+
+### 当前边界
+
+- 第一版聚焦文字/表格/勾选/填空/动态行的结构化高保真；图片字段已支持上传（压缩 dataURL 存填写值）与四向位置配置，但含图片/形状的复杂单（物理治疗、针灸、MOCA、心脏）**尚未实现 PDF 底图 + 透明字段层的 overlay 模式**，仍以字段形式表达。图片以 dataURL 存 `values_json`，单张压缩后通常几十 KB，量大时需关注记录体积。
+- 评分项目前只存值，`computed` 字段为规则占位，尚未接入 WAB AQ 等权威公式。
+- 历史版本不迁移填写值；字段 key 在拖动时保持不变，改标签不会丢值。
+
+### 验证
+
+- `gylapi/tests/test_rehab_forms.py` 37 例：flag/路由/同步/无模块级可变状态/SQL 参数化、schema 校验、真实 docx 拆单与合并单元格还原、简单记录单识别与基本信息字段拆分、幂等保存、结构自定义升版与重新导入不覆盖。全套 `pytest gylapi -q` 308 passed、compileall OK、前端 `node --check` OK；`/tmp/rehab_log_smoke.js` 17 项、`/tmp/rehab_log_info_smoke.js` 12 项记录单冒烟、`/tmp/rehab_log_struct_smoke.js` 22 项结构编辑冒烟、`/tmp/rehab_preview_chrome_smoke.js` 7 项预览浮层冒烟 PASS。
+- 本地库已执行建表脚本，并演练「草稿→发布→会话→填单→提交」全流程；另用真实神经康复草稿演练多阶段填写，初期与末期值在同一条记录中合并保留，演练数据已清理。
+- 已存在的旧模板不会自动合并阶段/应用新样式：需在模板设计页重新导入 docx 后保存发布新版本；历史填写记录仍按旧 `form_version` 渲染。

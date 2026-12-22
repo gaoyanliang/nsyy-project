@@ -17,6 +17,39 @@ from gylapi.health import ProbeResult, readiness_registry
 from gylapi.main import create_app
 
 
+def test_devtools_probe_404_log_suppressed(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Chrome DevTools 自动探测的 404 不记日志，普通 404 仍照常记录。"""
+    from gylapi.core.logging import is_ignored_probe_path
+
+    assert is_ignored_probe_path("/.well-known/appspecific/com.chrome.devtools.json")
+    assert is_ignored_probe_path("/content.css.map")
+    assert is_ignored_probe_path("/sidebar.css.map")
+    assert not is_ignored_probe_path("/no-such-api")
+    assert not is_ignored_probe_path("")
+
+    client = TestClient(create_app())
+    probes = (
+        "/.well-known/appspecific/com.chrome.devtools.json",
+        "/content.css.map",
+        "/sidebar.css.map",
+    )
+    with caplog.at_level(logging.INFO):
+        for path in probes:
+            assert client.get(path).status_code == 404
+    events = [getattr(r, "event", "") for r in caplog.records]
+    assert "http_error" not in events
+    assert "http_access_failed" not in events
+
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        assert client.get("/no-such-api-for-test").status_code == 404
+    events = [getattr(r, "event", "") for r in caplog.records]
+    assert "http_error" in events
+    assert "http_access_failed" in events
+
+
 def test_liveness_and_request_id_header() -> None:
     client = TestClient(create_app())
     response = client.get("/health/liveness")
@@ -72,9 +105,11 @@ def test_json_log_formatter_is_minimal_and_sanitizes() -> None:
         record.password = "<test-value>"
         record.nested = {"token": "<test-value>", "safe": "ok"}
         payload = json.loads(formatter.format(record))
-        # 固定字段只留 ts/level/event；request_id/env/pid 不再逐行打印
-        assert set(payload) == {"ts", "level", "event", "password", "nested"}
-        assert payload["level"] == "INFO" and payload["event"] == "hello"
+        # 固定字段 ts/level/message；message（错误原因载体）compact 下也输出，
+        # request_id/env/pid 不再逐行打印；INFO 不带 location。
+        assert set(payload) == {"ts", "level", "message", "password", "nested"}
+        assert payload["level"] == "INFO"
+        assert payload["message"] == "hello password=***"
         # ts 本地时间 YYYY-MM-DD HH:MM:SS，无 T/时区/微秒
         assert re.fullmatch(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", payload["ts"])
         assert payload["password"] == "***"
@@ -85,7 +120,7 @@ def test_json_log_formatter_is_minimal_and_sanitizes() -> None:
 
 
 def test_json_log_full_mode_and_error_location() -> None:
-    """关闭精简时恢复全字段；WARNING+ 即使精简也带定位字段。"""
+    """关闭精简时恢复全字段；WARNING+ 精简模式带 message + location 定位串。"""
     formatter = JsonFormatter(
         LogConfig(service_name="gylapi", env="test", compact=False), "host-1"
     )
@@ -104,11 +139,13 @@ def test_json_log_full_mode_and_error_location() -> None:
     )
     err = logging.LogRecord(
         name="gylapi.test", level=logging.ERROR, pathname=__file__, lineno=9,
-        msg="boom", args=(), exc_info=None,
+        msg="boom", args=(), exc_info=None, func="test_json_log_full_mode_and_error_location",
     )
     compact = json.loads(compact_formatter.format(err))
-    assert compact["module"] == "test_observability"
-    assert compact["line"] == 9
+    # message 是错误原因载体，compact 下也必须输出；定位合并成 location 一个字段。
+    assert compact["message"] == "boom"
+    assert compact["location"].endswith("gylapi/tests/test_observability.py:9 test_json_log_full_mode_and_error_location")
+    assert "event" not in compact and "module" not in compact and "func" not in compact and "line" not in compact
 
 
 def test_log_config_explicit_formats(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -125,6 +162,19 @@ def test_log_config_compact_flag(monkeypatch: pytest.MonkeyPatch) -> None:
     assert LogConfig.from_env().compact is True
     monkeypatch.setenv("GYL_LOG_COMPACT", "off")
     assert LogConfig.from_env().compact is False
+
+
+def test_log_config_stdout_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """业务日志默认不写 stdout（与 gylapi-stdout.log 职责分离）。"""
+    monkeypatch.delenv("GYL_LOG_STDOUT", raising=False)
+    monkeypatch.delenv("GYL_LOG_MAX_BYTES", raising=False)
+    config = LogConfig.from_env()
+    assert config.stdout is False
+    assert config.max_bytes == 50 * 1024 * 1024  # 50MB
+    monkeypatch.setenv("GYL_LOG_STDOUT", "on")
+    assert LogConfig.from_env().stdout is True
+    monkeypatch.setenv("GYL_LOG_STDOUT", "off")
+    assert LogConfig.from_env().stdout is False
 
 
 def test_log_config_legacy_json_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -260,6 +310,7 @@ def test_success_request_is_silent_but_failure_logs_raw_params(
     assert getattr(record, "levelname", "") == "WARNING"
     assert getattr(record, "path", "") == "/scs/shift_data_by_key"
     assert getattr(record, "business_code", "") == 50000
+    assert getattr(record, "business_msg", "") == "boom", "失败访问日志须带业务报错文案 res"
     assert not hasattr(record, "route"), "route 与 path 重复，不应再输出"
     assert not hasattr(record, "request_id") and not hasattr(record, "client_ip")
     assert not hasattr(record, "user_agent") and not hasattr(record, "pid")
@@ -297,6 +348,33 @@ def test_access_log_body_can_be_disabled_on_failure(
     access = [r for r in caplog.records if getattr(r, "event", "") == "http_access_failed"]
     assert access
     assert not hasattr(access[-1], "params"), "关闭后不应有 params 字段"
+
+
+def test_access_log_business_msg_from_compact_contract(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """康复等 compact 契约（无 data/res 字段顺序差异）失败时也能带出 res 文案。"""
+    import logging
+
+    from fastapi import FastAPI
+
+    from gylapi.middleware import RequestContextMiddleware
+
+    app = FastAPI()
+
+    @app.get("/rehab/forms/bootstrap")
+    def fake_bootstrap() -> dict:
+        return {"code": 50000, "res": "操作人「admin」不是康复管理员"}
+
+    app.add_middleware(RequestContextMiddleware)
+
+    with caplog.at_level(logging.WARNING, logger="gylapi.access"):
+        TestClient(app).get("/rehab/forms/bootstrap")
+
+    access = [r for r in caplog.records if getattr(r, "event", "") == "http_access_failed"]
+    assert access
+    assert getattr(access[-1], "business_code", "") == 50000
+    assert getattr(access[-1], "business_msg", "") == "操作人「admin」不是康复管理员"
 
 
 def test_scs_public_error_log_includes_path(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -488,6 +566,10 @@ def test_gunicorn_startup_logs_env_once(monkeypatch: pytest.MonkeyPatch) -> None
     spec.loader.exec_module(module)
 
     assert module._selected_env() == "prod"
+    # gunicorn 自身日志走 stderr，由 start_gylapi.sh 的 2>&1 收进 gylapi-stdout.log；
+    # 不再单独写 gunicorn.log（logrotate 中对应条目已移除）。
+    assert module.errorlog == "-"
+    assert module.accesslog is None
     messages: list[str] = []
 
     class _FakeLog:

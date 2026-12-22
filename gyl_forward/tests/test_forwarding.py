@@ -26,6 +26,7 @@ from gyl_forward.rules import (
     HOSPITAL_CLASS,
     PRE_HOSPITAL_SYSTEM,
     SIGNING,
+    REHAB,
     SHIFT_CHANGE_NOT_MIGRATED,
     count_by_domain,
     match_rule,
@@ -64,6 +65,7 @@ def reset_env(monkeypatch: pytest.MonkeyPatch) -> None:
         "GYL_FORWARD_HOSPITAL_CLASS",
         "GYL_FORWARD_PRE_HOSPITAL_SYSTEM",
         "GYL_FORWARD_SIGNING",
+        "GYL_FORWARD_REHAB",
         "GYL_FORWARD_TARGET",
         "GYL_FORWARD_CONNECT_TIMEOUT",
         "GYL_FORWARD_READ_TIMEOUT",
@@ -133,6 +135,7 @@ def test_whitelist_counts_and_domains() -> None:
         HOSPITAL_CLASS: 1,
         PRE_HOSPITAL_SYSTEM: 15,
         SIGNING: 7,
+        REHAB: 3,
     }
 
 
@@ -207,6 +210,84 @@ def test_all_scs_paths_migrated() -> None:
         "/gyl/scs/vip_list",
     ):
         assert match_rule("POST", path) is not None
+
+
+def test_rehab_paths_match() -> None:
+    """康复为全新服务：/gyl/rehab/... 接口与 /gyl/rehab-* 静态页全部转发。"""
+    rehab_paths = [
+        ("GET", "/gyl/rehab/staff"),
+        ("GET", "/gyl/rehab/schedule/week"),
+        ("GET", "/gyl/rehab/clinical/workbench"),
+        ("GET", "/gyl/rehab/clinical/orders"),
+        ("GET", "/gyl/rehab/clinical/comparison/overview"),
+        ("GET", "/gyl/rehab/forms/bootstrap"),
+        ("GET", "/gyl/rehab/forms/patients"),
+        ("POST", "/gyl/rehab/staff/import"),
+        ("POST", "/gyl/rehab/schedule/cell"),
+        ("POST", "/gyl/rehab/clinical/order/void"),
+        ("POST", "/gyl/rehab/forms/record/save"),
+        ("POST", "/gyl/rehab/forms/import"),
+        # 后端托管静态页与脚本（前端 rehabPageUrl 拼 /gyl 前缀）
+        ("GET", "/gyl/rehab-board"),
+        ("GET", "/gyl/rehab-patient-history"),
+        ("GET", "/gyl/rehab-clinical-admin"),
+        ("GET", "/gyl/rehab-clinical-workbench"),
+        ("GET", "/gyl/rehab-comparison"),
+        ("GET", "/gyl/rehab-form-view"),
+        ("GET", "/gyl/rehab-pager.js"),
+        ("GET", "/gyl/rehab-dialog.js"),
+    ]
+    for method, path in rehab_paths:
+        rule = match_rule(method, path)
+        assert rule is not None, (method, path)
+        assert rule.domain == REHAB, path
+    # 跨域预检：本地 6060 → 8080 的 POST(JSON) 会先发 OPTIONS，须同样命中康复域
+    assert match_rule("OPTIONS", "/gyl/rehab/forms/record/save").domain == REHAB
+
+
+def test_rehab_upstream_path_strips_gyl() -> None:
+    """剥掉 /gyl 后须命中 gylapi 真实路由（/rehab/... 或 /rehab-*）。"""
+    assert to_upstream_path("/gyl/rehab/staff") == "/rehab/staff"
+    assert to_upstream_path("/gyl/rehab/clinical/orders") == "/rehab/clinical/orders"
+    assert to_upstream_path("/gyl/rehab-comparison") == "/rehab-comparison"
+
+
+def test_rehab_wrong_shape_never_forward() -> None:
+    """通配仅认 rehab 后紧跟 / 或 -，不误吞相似路径。"""
+    assert match_rule("GET", "/gyl/rehabilitation") is None
+    assert match_rule("GET", "/gyl/rehab") is None
+    assert match_rule("DELETE", "/gyl/rehab/staff") is None
+
+
+def test_rehab_disabled_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """总开关/域开关未开时，康复请求不转发。"""
+    app = Flask(__name__)
+
+    @app.route("/gyl/rehab/staff")
+    def legacy_rehab_staff() -> Any:
+        return {"source": "legacy"}
+
+    proxy.install_forwarding(app)
+    client = app.test_client()
+    # 默认全关
+    assert client.get("/gyl/rehab/staff").get_json()["source"] == "legacy"
+    assert proxy.SESSION.calls == []
+    # 只开总开关，域开关仍关
+    enable(monkeypatch)
+    assert client.get("/gyl/rehab/staff").get_json()["source"] == "legacy"
+    assert proxy.SESSION.calls == []
+
+
+def test_rehab_forwarded_when_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """两开关都开时，康复请求转发到新服务并剥掉 /gyl。"""
+    proxy.SESSION.response = FakeResponse(content=b'{"code":20000,"data":[]}')
+    enable(monkeypatch, "REHAB")
+    app = Flask(__name__)
+    proxy.install_forwarding(app)
+    response = app.test_client().get("/gyl/rehab/staff")
+    assert response.get_json() == {"code": 20000, "data": []}
+    assert len(proxy.SESSION.calls) == 1
+    assert proxy.SESSION.calls[0]["url"] == "http://127.0.0.1:8083/rehab/staff"
 
 
 def test_unrelated_and_sensitive_paths_never_forward() -> None:

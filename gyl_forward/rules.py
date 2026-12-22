@@ -19,6 +19,7 @@ SHIFT_CHANGE = "SHIFT_CHANGE"
 HOSPITAL_CLASS = "HOSPITAL_CLASS"
 PRE_HOSPITAL_SYSTEM = "PRE_HOSPITAL_SYSTEM"
 SIGNING = "SIGNING"
+REHAB = "REHAB"
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,10 @@ def _rule(domain: str, method: str, path: str) -> ForwardRule:
 # discharge_risk：8 条，其中 patient_id 为整数
 # shift_change：17 个路径（vip_list / query_patient_info / sign / refresh_shift_data 仅 POST，其余 POST/GET），共 30 条规则
 # signing：7 条 POST，与老签名服务器签名路由一一对应（含云医签回调 /receive /receiver）
+# rehab：2 条通配。康复是全新服务，老 Flask 中没有任何对应实现/路由，
+#        因此无需逐条精确列出；/gyl/rehab/... 与 /gyl/rehab-* 全部转发到新服务，
+#        剥掉 /gyl 后正好命中 gylapi 的 /rehab/... 路由。未命中时"回退老实现"
+#        本身就是 404，不存在灰度保留旧逻辑的必要。
 RULES: tuple[ForwardRule, ...] = (
     # ---------------- app_version（1 条）----------------
     _rule(APP_VERSION, "GET", r"/gyl/app_version/query_app_version/[^/]+/[^/]+"),
@@ -106,6 +111,14 @@ RULES: tuple[ForwardRule, ...] = (
     _rule(SIGNING, "POST", r"/gyl/receive"),
     _rule(SIGNING, "POST", r"/gyl/receiver"),
     _rule(SIGNING, "POST", r"/gyl/receiver/yunsign/verifySignData"),
+    # ---------------- rehab（3 条通配）----------------
+    # /gyl/rehab/... 接口（GET/POST）+ /gyl/rehab-* 后端托管静态页/JS。
+    # 等号右侧必须是斜杠或连字符，避免误吞 /gyl/rehab 之外的未知路径。
+    _rule(REHAB, "GET", r"/gyl/rehab[-/].*"),
+    _rule(REHAB, "POST", r"/gyl/rehab[-/].*"),
+    # OPTIONS：本地前端 6060 → 8080 跨域，POST(JSON) 触发预检；老 Flask 无 rehab
+    # 路由会 404，故转交 gylapi 最外层 CORSMiddleware 应答（白名单含 localhost:6060）。
+    _rule(REHAB, "OPTIONS", r"/gyl/rehab[-/].*"),
 )
 
 # shift_change 已全部迁移；保留空元组以兼容测试与文档自检。

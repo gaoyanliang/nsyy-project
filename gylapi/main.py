@@ -28,6 +28,7 @@ from .api.legacy import install_legacy_error_handler  # noqa: E402
 from .core.config import Settings, get_settings  # noqa: E402
 from .core.exception import install_exception_handlers  # noqa: E402
 from .core.logging import configure_logging, get_logger  # noqa: E402
+from .cors import install_cors  # noqa: E402
 from .health import ProbeResult, readiness_registry, router as health_router  # noqa: E402
 from .middleware import RequestContextMiddleware  # noqa: E402
 from .security import SecurityMiddleware  # noqa: E402
@@ -162,6 +163,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.add_middleware(SecurityMiddleware)
     app.add_middleware(BodyCaptureMiddleware)
     app.add_middleware(RequestContextMiddleware)
+    # CORS 最后加入 → 位于最外层，预检 OPTIONS 由 starlette CORSMiddleware 直接应答；
+    # 默认白名单为空（不注册），仅本地开发配置 GYL_CORS_ORIGINS 后生效。
+    cors_cfg = install_cors(app)
+    if cors_cfg.enabled:
+        logger.info("cors_enabled origins=%s credentials=%s", cors_cfg.origins, cors_cfg.allow_credentials)
     app.include_router(health_router)
     include_domains(app)
     install_exception_handlers(app)
@@ -179,7 +185,7 @@ if __name__ == "__main__":
     # 生产多 worker 用 gunicorn，日志配置在 gunicorn 侧同样需关闭默认 logging 配置。
     uvicorn.run(
         app,
-        host="127.0.0.1",
+        host="0.0.0.0",
         port=8083, # 线上改为 6099
         log_config=None,
         access_log=False,

@@ -72,6 +72,24 @@ def _is_business_failure(body: bytes) -> bool:
     return isinstance(payload, dict) and payload.get("code") == _CODE_FAIL
 
 
+def _business_message(body: bytes) -> str:
+    """提取业务失败文案（compact/full 契约的 ``res`` 字段）。
+
+    访问日志此前只有 ``business_code=50000``，看不出报的是什么错；
+    把响应里返回给前端的 res 原文一并记进失败访问日志，排障时一行即可定位。
+    文案由各域 handler 生成，此处不改写；敏感键脱敏交给 formatter 的 _sanitize。
+    """
+    if not body:
+        return ""
+    try:
+        payload = json.loads(body)
+    except Exception:  # noqa: BLE001 - 非 JSON 响应无文案
+        return ""
+    if not isinstance(payload, dict) or payload.get("code") != _CODE_FAIL:
+        return ""
+    return str(payload.get("res", ""))
+
+
 def _record_business_failure(method: str, route: str, body: bytes) -> None:
     """解析响应体 code=50000 时给业务失败计数器 +1；任何异常都旁路。
 
@@ -272,6 +290,9 @@ class RequestContextMiddleware:
                 }
                 if business_failed:
                     access_extra["business_code"] = _CODE_FAIL
+                    # 把业务失败文案直接带进访问日志，一行就能看到报的什么错，
+                    # 不必再和 rehab_*_failed 业务日志按 request_id 对照。
+                    access_extra["business_msg"] = _business_message(bytes(response_prefix))
                 if _body_logging_enabled():
                     params = _build_access_params(scope.get("query_string", b""), body_chunks)
                     if params is not None:
