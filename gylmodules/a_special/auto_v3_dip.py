@@ -297,7 +297,98 @@ def extract_json_from_response(response_text: str):
             logger.error(f"无法解析 JSON: {text[:200]}...")
             return None
 
+"""根据医生的诊断和操作 给出V3 入组"""
+def handle_dip(patient):
+    v3_patient = build_patient(patient)
+    res = engine.assign(v3_patient, stop_at_first=True)
+
+    matches = res["matches"]
+    v3_group_info = {
+        "主要诊断": v3_patient.main_diag,
+        "其他诊断": "|".join(v3_patient.other_diags),
+        "主要手术": v3_patient.main_proc,
+        "其他手术": "|".join(v3_patient.related_procs),
+        "过滤后主手术": res["filtered_main_proc"],
+        "警告": "; ".join(res["warnings"]),
+        "诊断": patient['诊断'],
+        "手术": patient['手术']
+    }
+
+    if not matches:
+        main_diag = v3_group_info.get('主要诊断', '').replace(' ', '')
+        main_proc = v3_group_info.get('主要手术', '')
+        group = '保守治疗'
+        group_key = f"{main_diag[:3]}None"
+        if main_proc and main_proc in shoushu:
+            if shoushu[main_proc] == '治疗操作':
+                group = '治疗性操作'
+                group_key = f"{main_diag[:3]}ZHBZ-ZLXCZ"
+            elif shoushu[main_proc] == '诊断操作':
+                group = '诊断性操作'
+                group_key = f"{main_diag[:3]}ZHBZ-ZDXCZ"
+            else:
+                group = '手术性操作'
+                group_key = f"{main_diag[:3]}ZHBZ-ZLXSS"
+
+        v3_group_info['入组状态'] = "综合组"
+        v3_group_info['3.0入组'] = group
+        v3_group_info['规则类型'] = ''
+        v3_group_info['2026参考分值'] = engine.score_for2026.get(group_key, "0")
+
+    else:
+        # 每个匹配规则展开一行
+        for i, m in enumerate(matches):
+            v3_group_info['入组状态'] = "已入组"
+            v3_group_info['规则类型'] = m["sheet"]
+            v3_group_info['3.0入组'] = f'{m["分类"]} {m["序号"]}'
+            v3_group_info['2026参考分值'] = m["2026参考分值"]
+            break  # 只取第一个匹配规则，其余忽略
+
+    # 根据  2026参考分值 计算 倍率和 校正分值
+    xishu = Decimal("1.1217")
+    if '基层病种' in (v3_group_info.get('规则类型') or '').replace(' ', ''):
+        xishu = Decimal("0.9579")
+    if v3_group_info["2026参考分值"] != "0":
+        score = Decimal(str(v3_group_info.get('2026参考分值', 0)))
+        total_fee = Decimal(str(patient.get('总费用', 0)))
+        rate = total_fee / (score * Decimal("5.72183"))
+
+        type_value = Decimal("4") if str(patient.get('患者费别', '')).__contains__('居民') else Decimal("4.4")
+        if rate <= Decimal("0.5"):
+            # (病例校正分值＝基准分值*倍率)*点值-总费用
+            v3_group_info["2026参考校正分值"] = score * rate
+            v3_group_info["2026参考盈亏"] = score * rate * type_value - total_fee
+            v3_group_info["2026参考校正分值"] = v3_group_info["2026参考校正分值"].__str__()
+            v3_group_info["2026参考盈亏"] = v3_group_info["2026参考盈亏"].__str__()
+        elif rate > Decimal("0.5") and rate <= Decimal("2"):
+            # (病例校正分值＝基准分值*倍率)*1.1217-总费用
+            v3_group_info["2026参考校正分值"] = score * rate
+            v3_group_info["2026参考盈亏"] = score * xishu * type_value - total_fee
+            v3_group_info["2026参考校正分值"] = v3_group_info["2026参考校正分值"].__str__()
+            v3_group_info["2026参考盈亏"] = v3_group_info["2026参考盈亏"].__str__()
+        elif rate > Decimal("2"):
+            # (病例校正分值＝基准分值*（倍率-2+1.1217）)*点值-总费用
+            v3_group_info["2026参考校正分值"] = score * (rate - Decimal("2") + xishu)
+            v3_group_info["2026参考盈亏"] = score * (rate - Decimal("2") + xishu) * type_value - total_fee
+            v3_group_info["2026参考校正分值"] = v3_group_info["2026参考校正分值"].__str__()
+            v3_group_info["2026参考盈亏"] = v3_group_info["2026参考盈亏"].__str__()
+        else:
+            v3_group_info["2026参考校正分值"] = ''
+            v3_group_info["2026参考盈亏"] = "计算异常"
+        v3_group_info["2026参考倍率"] = rate
+        v3_group_info["2026参考倍率"] = v3_group_info["2026参考倍率"].__str__()
+    else:
+        v3_group_info["2026参考倍率"] = ''
+        v3_group_info["2026参考校正分值"] = ''
+        v3_group_info["2026参考盈亏"] = ''
+
+    return v3_group_info
+
+
+"""根据患者的情况由ai给出推荐诊断和操作 然后给出 v3 入组"""
 def handle_ai_dip(patient, data):
+    doctor_v3_group_info = handle_dip(patient)
+
     ai_zhenduan = []
     if data.get("中医主要诊断名称") and data.get("西医主要诊断名称"):
         ai_zhenduan.append(f"中医主要诊断：{data.get("中医主要诊断名称")}({data.get("中医主要诊断编码")})")
@@ -322,14 +413,14 @@ def handle_ai_dip(patient, data):
     patient['病案诊断'] = '、'.join(ai_zhenduan)
     patient['手术'] = '、'.join(ai_shoushu)
 
-    v3_patient = build_patient(patient)
-    res = engine.assign(v3_patient, stop_at_first=True)
+    v3_ai_patient = build_patient(patient)
+    res = engine.assign(v3_ai_patient, stop_at_first=True)
     matches = res["matches"]
     v3_group_info = {
-        "主要诊断": v3_patient.main_diag,
-        "其他诊断": "|".join(v3_patient.other_diags),
-        "主要手术": v3_patient.main_proc,
-        "其他手术": "|".join(v3_patient.related_procs),
+        "主要诊断": v3_ai_patient.main_diag,
+        "其他诊断": "|".join(v3_ai_patient.other_diags),
+        "主要手术": v3_ai_patient.main_proc,
+        "其他手术": "|".join(v3_ai_patient.related_procs),
         "过滤后主手术": res["filtered_main_proc"],
         "警告": "; ".join(res["warnings"]),
         "ai诊断": patient['诊断'],
@@ -407,6 +498,7 @@ def handle_ai_dip(patient, data):
         v3_group_info["2026参考盈亏"] = ''
 
 
+    v3_group_info['doctor_v3_group_info'] = doctor_v3_group_info
     logger.info(f"患者 {patient.get('医保结算流水号')} 处理完成 {v3_group_info}")
 
     update_sql = f"""UPDATE nsyy_gyl.dip_patient SET v3入组 = '{v3_group_info.get("3.0入组")}', 
