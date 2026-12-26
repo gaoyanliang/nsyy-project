@@ -297,6 +297,66 @@ def test_upload_sign_file_network_error_logs_reason(monkeypatch: pytest.MonkeyPa
     assert rec.error_type == "ConnectionError"  # type: ignore[attr-defined]
 
 
+def test_fetch_yun_sign_img_biz_error_exposes_reason(monkeypatch: pytest.MonkeyPatch, caplog) -> None:
+    """云签业务错误透出 ret 与 URL 解码后的 msg，不用固定文案掩盖具体原因。"""
+    import logging
+
+    from gylapi.common import global_tools as gt
+
+    monkeypatch.setenv("GYL_SIGN_ENABLED", "true")
+    monkeypatch.setenv("GYL_SIGN_SEAL_URL", "http://yun.test/openapi/v1/user/seal")
+    reload_settings()
+
+    class FakeSession:
+        def mount(self, prefix: str, adapter: object) -> None:
+            pass
+
+        def post(self, url: str, **kwargs: object) -> object:
+            class Resp:
+                @staticmethod
+                def raise_for_status() -> None:
+                    pass
+
+                @staticmethod
+                def json() -> dict:
+                    return {
+                        "ret": "MKEY_USER_NOT_REGIST",
+                        "msg": "%E7%94%A8%E6%88%B7%E6%9C%AA%E6%B3%A8%E5%86%8C",
+                    }
+
+            return Resp()
+
+    monkeypatch.setattr(gt, "encrypt_data", lambda data, url_encode=False: "FAKE_SIGN")
+    monkeypatch.setattr(gt.requests, "Session", FakeSession)
+    with caplog.at_level(logging.ERROR, logger="gylapi.common.global_tools"):
+        with pytest.raises(SignError) as ei:
+            gt.fetch_yun_sign_img("u2967")
+    assert "MKEY_USER_NOT_REGIST" in str(ei.value)
+    assert "用户未注册" in str(ei.value)
+    assert "fetch_yun_sign_img_business_error" in caplog.text
+
+
+def test_fetch_yun_sign_img_network_error_exposes_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    """网络异常保留根因文案，不退化成「详情见服务端日志」。"""
+    from gylapi.common import global_tools as gt
+
+    monkeypatch.setenv("GYL_SIGN_ENABLED", "true")
+    monkeypatch.setenv("GYL_SIGN_SEAL_URL", "http://yun.test/openapi/v1/user/seal")
+    reload_settings()
+
+    class FakeSession:
+        def mount(self, prefix: str, adapter: object) -> None:
+            pass
+
+        def post(self, url: str, **kwargs: object) -> object:
+            raise requests.exceptions.ConnectionError("No route to host")
+
+    monkeypatch.setattr(gt, "encrypt_data", lambda data, url_encode=False: "FAKE_SIGN")
+    monkeypatch.setattr(gt.requests, "Session", FakeSession)
+    with pytest.raises(SignError, match="No route to host"):
+        gt.fetch_yun_sign_img("u2967")
+
+
 def test_tijian_client_selected_by_config(monkeypatch: pytest.MonkeyPatch) -> None:
     """体检库客户端由 GYL_TIJIAN_CLIENT 显式选择，不依赖 run_in_local。"""
     from gylapi.common import global_tools as gt

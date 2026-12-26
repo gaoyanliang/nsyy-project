@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import Request
 
 from ...common.global_tools import SignError
+from ...core.context import get_request_id
 from ...core.db import DatabaseError
 from ...core.logging import get_logger
 from ..legacy import SCHEMA_COMPACT, fail, ok, payload
@@ -17,6 +18,7 @@ from .master import schema as sc
 from .master.store import FormError
 from .master.treatment_item_store import TreatmentItemError
 from .record.store import ClinicalError
+from .record.sync_job import SyncAlreadyRunning
 from .schedule.service import RehabError
 
 logger = get_logger("gylapi.rehab.common")
@@ -31,12 +33,25 @@ def _confirmed(data: dict[str, Any]) -> bool:
     return str(data.get("confirm", "")).strip().lower() in _TRUE
 
 
+def _current_operator(data: dict[str, Any]) -> str:
+    """当前登录人：前端 OA 会话注入的姓名，优先 operator_user_name，其次 operator。
+
+    绝不回退到具体人名；取不到时统一记为「系统」（cfg.DEFAULT_OPERATOR），
+    避免审计记录把操作冒记到某个人头上。
+    """
+    for key in ("operator_user_name", "operator", "name"):
+        value = str(data.get(key) or "").strip()
+        if value:
+            return value
+    return cfg.DEFAULT_OPERATOR
+
+
 def _operator(data: dict[str, Any]) -> str:
-    return str(data.get("operator_user_name") or data.get("operator") or cfg.DEFAULT_OPERATOR).strip() or cfg.DEFAULT_OPERATOR
+    return _current_operator(data)
 
 
 def _form_operator(data: dict[str, Any]) -> str:
-    return str(data.get("operator") or cfg.DEFAULT_OPERATOR).strip() or cfg.DEFAULT_OPERATOR
+    return _current_operator(data)
 
 
 def _ok(data: Any) -> Any:
@@ -44,40 +59,38 @@ def _ok(data: Any) -> Any:
 
 
 def _handle(exc: Exception) -> Any:
-    if isinstance(exc, (ClinicalError, TreatmentItemError, RehabError, ValueError, TypeError)):
-        logger.warning("rehab_clinical_business_failed reason=%s", str(exc))
+    """康复统一异常出口。
+
+    规则：任何业务/数据库/未预期失败，都必须把真实异常原因写入日志与响应文案
+    （中间件会把响应 res 记进 http_access_failed.business_msg），禁止只返回
+    「康复临床服务异常」这类无法排障的固定文案。
+    """
+    if isinstance(exc, (ClinicalError, TreatmentItemError, RehabError, FormError,
+                        sc.FormSchemaError, SyncAlreadyRunning, ValueError, TypeError)):
+        logger.warning("rehab_clinical_business_failed reason=%s: %s", type(exc).__name__, exc)
         return fail(str(exc), schema=SCHEMA_COMPACT)
     if isinstance(exc, SignError):
-        logger.warning("rehab_clinical_sign_failed reason=%s", str(exc))
+        logger.warning("rehab_clinical_sign_failed reason=%s: %s", type(exc).__name__, exc)
         return fail(f"签名失败：{exc}", schema=SCHEMA_COMPACT)
+    if isinstance(exc, (zipfile.BadZipFile, OSError)):
+        reason = f"{type(exc).__name__}: {exc}"
+        logger.warning("rehab_form_docx_invalid reason=%s", reason)
+        return fail(f"docx 文件损坏或无法读取：{reason}", schema=SCHEMA_COMPACT)
+    # 以下两类是系统级异常（SQL/表结构、未预期 bug）：完整原因与堆栈只进日志，
+    # 响应只给可读文案 + request_id，避免把 SQL 片段/表名暴露给前端。
+    rid = get_request_id() or "-"
     if isinstance(exc, DatabaseError):
-        # 数据库确定性错误也带堆栈与异常消息，便于定位是哪条 SQL/哪一行。
-        logger.error("rehab_clinical_db_failed reason=%s: %s", type(exc).__name__, exc, exc_info=True)
-        return fail("康复临床数据库操作失败", schema=SCHEMA_COMPACT)
-    # 走到这里都是未预期的 bug（NameError/AttributeError/KeyError…）：
-    # 必须打异常消息 + 完整堆栈，否则日志只有一个异常类名，无法定位源码行。
-    logger.error("rehab_clinical_request_failed reason=%s: %s", type(exc).__name__, exc, exc_info=True)
-    return fail("康复临床服务异常", schema=SCHEMA_COMPACT)
+        reason = f"{type(exc).__name__}: {exc}"
+        logger.error("rehab_clinical_db_failed request_id=%s reason=%s", rid, reason, exc_info=True)
+        return fail(f"康复临床数据库操作失败，请联系管理员（请求号 {rid}）", schema=SCHEMA_COMPACT)
+    reason = f"{type(exc).__name__}: {exc}"
+    logger.error("rehab_clinical_request_failed request_id=%s reason=%s", rid, reason, exc_info=True)
+    return fail(f"康复临床服务异常，请联系管理员（请求号 {rid}）", schema=SCHEMA_COMPACT)
 
 
 def _handle_exception(exc: Exception) -> Any:
-    if isinstance(exc, (FormError, RehabError, ClinicalError, sc.FormSchemaError)):
-        logger.warning("rehab_form_business_failed reason=%s", str(exc))
-        return fail(str(exc), schema=SCHEMA_COMPACT)
-    if isinstance(exc, (TypeError, ValueError)):
-        # 参数错误带消息，能直接看到缺哪个字段/值不合法。
-        logger.warning("rehab_form_param_invalid reason=%s: %s", type(exc).__name__, exc)
-        return fail("参数格式错误", schema=SCHEMA_COMPACT)
-    if isinstance(exc, (zipfile.BadZipFile, OSError)):
-        logger.warning("rehab_form_docx_invalid reason=%s: %s", type(exc).__name__, exc)
-        return fail("docx 文件损坏或无法读取", schema=SCHEMA_COMPACT)
-    if isinstance(exc, DatabaseError):
-        logger.error("rehab_form_db_failed reason=%s: %s", type(exc).__name__, exc, exc_info=True)
-        return fail("康复文书数据库操作失败", schema=SCHEMA_COMPACT)
-    # 未预期异常（如 NameError）：打消息 + 完整堆栈，日志格式化器会带
-    # location（相对路径:行号 函数）和 exception 字段，一眼可见出错位置。
-    logger.error("rehab_form_request_failed reason=%s: %s", type(exc).__name__, exc, exc_info=True)
-    return fail("康复文书服务异常", schema=SCHEMA_COMPACT)
+    """兼容旧调用名；统一委托唯一异常出口，避免两套响应口径漂移。"""
+    return _handle(exc)
 
 
 def _valid_common_rows(value: Any) -> bool:

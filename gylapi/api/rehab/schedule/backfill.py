@@ -28,7 +28,7 @@ def run_backfill(
     *,
     dept_codes: Iterable[str] | None = None,
     dry_run: bool = True,
-    operator: str = cfg.DEFAULT_OPERATOR,
+    operator: str = "",
 ) -> dict[str, Any]:
     """生成并（可选）落库历史排班；dry_run=True 时不产生任何写操作。"""
     start_date = parse_date(start, "start_date")

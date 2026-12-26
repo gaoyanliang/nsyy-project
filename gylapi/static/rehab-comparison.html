@@ -31,21 +31,9 @@ tbody tr:hover{background:#f5faff}
 .table-scroll{overflow:auto;max-height:520px}
 .hint{color:var(--sec);font-size:12px}
 .empty{padding:38px 16px;text-align:center;color:var(--sec)}
-.badge{display:inline-block;font-size:11px;padding:1px 7px;border-radius:9px;background:var(--bg);color:var(--sec);border:1px solid var(--border-l);margin-left:5px}
-.badge.p{background:#e8f4ff;color:#1677c8;border-color:#bfe0ff}
-.badge.i{background:#e7faf0;color:#12924a;border-color:#bfe8cf}
-.badge.m{background:#fff6e0;color:#b57a00;border-color:#ffe4a3}
-.badge.f{background:#f3eefe;color:#7048b5;border-color:#ded2f5}
-.delta-up{color:var(--up);font-weight:600}.delta-down{color:var(--down);font-weight:600}.delta-flat{color:var(--sec)}
-.delta-good{color:var(--success);font-weight:600}.delta-bad{color:var(--up);font-weight:600}
-.dir-mini{font-size:11px;color:var(--sec);font-weight:400;background:var(--bg);border-radius:8px;padding:0 5px;margin-left:4px;white-space:nowrap}
-.trend-head{display:flex;justify-content:space-between;align-items:center;gap:10px}
-.patient-hit{padding:6px 10px;border:1px solid var(--border-l);border-radius:4px;cursor:pointer;background:#fff}
-.patient-hit:hover{border-color:var(--brand);background:var(--soft)}
-.hit-list{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
 .stat-row{display:flex;gap:22px;flex-wrap:wrap;padding:10px 14px;color:var(--sec);font-size:12px}
 .stat-row b{color:var(--text);font-size:15px;margin-left:4px}
-/* 视图切换（分数趋势 / 变化卡片 / 单据并排） */
+/* 视图切换（变化卡片 / 单据并排对照） */
 .viewtabs{display:flex;gap:4px;padding:0 14px;border-bottom:1px solid var(--border-l)}
 .viewtab{padding:10px 16px;cursor:pointer;font-size:13px;color:var(--reg);border-bottom:2px solid transparent;margin-bottom:-1px;user-select:none}
 .viewtab:hover{color:var(--brand)}.viewtab.on{color:var(--brand);border-bottom-color:var(--brand);font-weight:600}
@@ -114,9 +102,7 @@ body{font-variant-numeric:tabular-nums}
 button{transition:transform .28s var(--spring),background-color .18s,border-color .18s,color .18s}
 button:not(:disabled):hover{transform:translateY(-1px)}
 button:not(:disabled):active{transform:scale(.97)}
-tbody button:hover,tbody button:active{transform:none}
 tbody tr{transition:background-color .15s}
-.patient-hit{transition:border-color .18s,background-color .18s}
 .table-scroll,.nav{scrollbar-width:thin}
 .table-scroll::-webkit-scrollbar,.nav::-webkit-scrollbar{width:9px;height:9px}
 .table-scroll::-webkit-scrollbar-thumb,.nav::-webkit-scrollbar-thumb{background:#c9d3df;border-radius:6px}
@@ -134,10 +120,9 @@ body.embed-mode #visitCard{display:none!important}
 body.embed-mode #emptyCard{display:none!important}
 /* 卡片去边框/阴影/背景，像宿主页里的普通内容块 */
 body.embed-mode .card{margin:0 0 10px;box-shadow:none;border:0;background:transparent;border-radius:0}
-body.embed-mode .card .trend-head,body.embed-mode .card .op-bar{padding-left:2px;padding-right:2px}
+body.embed-mode .card .op-bar{padding-left:2px;padding-right:2px}
 /* 隐藏各视图重复的说明文字（宿主页统一说明） */
 body.embed-mode .card > .hint{display:none!important}
-body.embed-mode #btnTrendCols{display:none!important}
 body.embed-mode .title{font-size:13px;margin:0 0 8px}
 body.embed-mode .table-scroll{max-height:none;overflow:visible}
 body.embed-mode .pair-frame{height:580px}
@@ -160,16 +145,14 @@ body.embed-mode .pair-frame{height:580px}
       <span class="hint">按住院号聚合同一患者的所有入院记录</span>
     </div>
     <div class="op-bar" style="border-top:1px solid var(--border-ll)">
-      <span class="op-label">选择量表</span>
+      <span class="op-label">选择评定单</span>
       <select id="scaleSel" disabled><option>请先查询患者</option></select>
-      <button id="btnTrend" disabled>查看趋势</button>
     </div>
   </div>
 
   <div class="card" id="viewSwitch" style="display:none;padding:0">
     <div class="viewtabs">
-      <div class="viewtab on" data-view="trend" id="tabTrend">分数趋势对比</div>
-      <div class="viewtab" data-view="change" id="tabChange">变化卡片</div>
+      <div class="viewtab on" data-view="change" id="tabChange">变化卡片</div>
       <div class="viewtab" data-view="pair" id="tabPair">单据并排对照</div>
     </div>
   </div>
@@ -181,16 +164,6 @@ body.embed-mode .pair-frame{height:580px}
       <thead><tr><th>住院次数</th><th>病人住院id</th><th>入院日期</th><th>出院日期</th><th>科室</th><th>评定单数</th><th>入院诊断</th></tr></thead>
       <tbody id="visitBody"></tbody>
     </table></div>
-  </div>
-
-  <div class="card" id="trendCard" style="display:none">
-    <div class="trend-head" style="padding:14px 14px 0"><div class="title" id="trendTitle">分数趋势</div>
-      <button id="btnTrendCols" class="ghost" style="height:28px;font-size:12px">显示全部字段</button></div>
-    <div class="table-scroll"><table>
-      <thead><tr id="trendHead"></tr></thead>
-      <tbody id="trendBody"></tbody>
-    </table></div>
-    <div class="hint" style="padding:10px 14px">Δ = 较上一次的变化，按内置分值方向着色：绿色「改善」、红色「需关注」、灰色「持平/未配置」（悬停可看语义）；默认仅列关键项，可切换显示全部字段。看整体结论请用「变化卡片」，看原样单据请用「单据并排对照」。</div>
   </div>
 
   <div class="card" id="pairCard" style="display:none">
@@ -237,15 +210,9 @@ const $ = id => document.getElementById(id);
 // 查询效率：结果缓存 + 请求序号防竞态。overview/timeline 只读，可安全缓存本次会话结果。
 const _cache = {overview:new Map(), timeline:new Map()};
 const _seq = {overview:0, timeline:0};
-let _timelinePoints = [];  // 当前量表的历次评定，供「单据并排对照」与「变化卡片」使用
-let _timelineFields = [];  // 当前量表的数值字段（含内置方向 direction）
+let _timelinePoints = [];  // 当前评定单的历次评定，供「单据并排对照」与「变化卡片」使用
+let _timelineFields = [];  // 当前评定单的数值字段（含内置方向 direction）
 const DIR_LABEL = {higher_better:'高分越好',lower_better:'低分越好',neutral:'方向未配置'};
-let _trendCompact = true;    // 趋势表默认只列关键项，避免几十列数字淹没重点
-let _lastTrendData = null;
-function isKeyField(f){
-  const label = String(f.label||f.key||'');
-  return f.type==='computed' || /总分|总计|合计|指数|评分/.test(label);
-}
 function cached(store, key, loader){
   if(store.has(key)) return Promise.resolve(store.get(key));
   return loader().then(d=>{ store.set(key, d); return d; });
@@ -298,8 +265,6 @@ async function search(){
       ? d.scales.map(s=>'<option value="'+esc(s.sheet_code)+'">'+esc(s.sheet_name||s.sheet_code)+'</option>').join('')
       : '<option value="">该患者暂无有效评定记录</option>';
     sel.disabled = !(d.scales && d.scales.length);
-    $('btnTrend').disabled = !(d.scales && d.scales.length);
-    $('trendCard').style.display='none';
     $('pairCard').style.display='none';
     $('changeCard').style.display='none';
     $('changeGrid').innerHTML='';
@@ -310,79 +275,34 @@ async function search(){
   finally{ if(my === _seq.overview) busy($('btnSearch'), false); }
 }
 
-function renderTrendTable(d, sheet){
-  const all=d.fields||[];
-  const key=all.filter(isKeyField);
-  const fields=(_trendCompact && key.length)?key:all;
-  $('btnTrendCols').textContent=_trendCompact?'显示全部字段':'只看关键项';
-  $('trendTitle').textContent='分数趋势 · '+(d.sheet_name||sheet)+'（'+d.total+' 次记录）'+
-    ((_trendCompact && key.length)?' · 关键项 '+fields.length+'/'+all.length:'');
-  const heads=['住院次数','期别','提交时间','版本'].concat(fields.map(f=>{
-    const badge=f.direction==='higher_better'?' <span class="dir-mini">越高越好</span>'
-              : f.direction==='lower_better'?' <span class="dir-mini">越低越好</span>' : '';
-    return esc(f.label||f.key)+badge;
-  }));
-  $('trendHead').innerHTML=heads.map(h=>'<th>'+h+'</th>').join('');
-  if(!d.points.length){
-    $('trendBody').innerHTML='<tr><td colspan="'+(4+fields.length)+'">暂无有效记录</td></tr>';
-    return;
-  }
-  $('trendBody').innerHTML=d.points.map(p=>{
-    const pc={initial:'i',mid:'m',final:'f'}[p.period]||'p';
-    let cells='<td>第 '+esc(p.visit_seq||'-')+' 次</td>'+
-      '<td><span class="badge '+pc+'">'+(PHASE[p.period]||p.period||'普通')+'</span></td>'+
-      '<td>'+esc((p.submitted_at||'').slice(0,16))+'</td>'+
-      '<td>v'+esc(p.form_version)+' r'+esc(p.revision)+'</td>';
-    fields.forEach(f=>{
-      const c=p.numeric[f.key]||{};
-      const val=c.value!=null?c.value:(c.raw!=null?esc(c.raw):'-');
-      const dv=p.delta?p.delta[f.key]:null;
-      const sem=p.delta_semantics?p.delta_semantics[f.key]:null;
-      let dhtml='';
-      if(dv!=null){
-        const tone=sem?sem.tone:'muted';
-        const cls=tone==='good'?'delta-good':tone==='bad'?'delta-bad':'delta-flat';
-        dhtml=' <span class="'+cls+'" title="'+(sem?esc(sem.label):'')+'">'+(dv>0?'+':'')+dv+'</span>';
-      }
-      cells+='<td>'+val+dhtml+'</td>';
-    });
-    return '<tr>'+cells+'</tr>';
-  }).join('');
-}
-
-async function showTrend(){
+async function loadTimeline(){
   const pid = $('patientSearch').value.trim();
   const sheet = $('scaleSel').value;
-  if(!sheet){uiAlert('请选择量表');return;}
+  if(!sheet){uiAlert('请选择评定单');return;}
   const my = ++_seq.timeline;
   const key = pid + '|' + sheet;
-  busy($('btnTrend'), true);
   try{
     const d = await cached(_cache.timeline, key, ()=>api('/timeline', {patient_id: pid, sheet_code: sheet}));
     if(my !== _seq.timeline) return;
     _timelinePoints = d.points || [];
     _timelineFields = d.fields || [];
-    initPairView(d);
-    _lastTrendData = d;
-    renderTrendTable(d, sheet);
-    $('trendCard').style.display='block';
+    initPairView();
   }catch(e){ if(my === _seq.timeline) uiAlert(e.message); }
-  finally{ if(my === _seq.timeline) busy($('btnTrend'), false); }
 }
 
-// ===== 视图切换：分数趋势 / 变化卡片 / 单据并排对照 =====
-let _view = 'trend';
+// ===== 视图切换：变化卡片 / 单据并排对照 =====
+let _view = 'change';
 function switchView(v){
   _view = v;
   document.querySelectorAll('.viewtab').forEach(t=>t.classList.toggle('on', t.dataset.view===v));
-  $('trendCard').style.display = v==='trend' ? 'block' : 'none';
   $('changeCard').style.display = v==='change' ? 'block' : 'none';
   $('pairCard').style.display  = v==='pair'  ? 'block' : 'none';
   if(v==='change') renderChangeCards();
+  if(v==='pair') loadPairFrames();
 }
 document.querySelectorAll('.viewtab').forEach(t=>{ t.onclick = ()=>switchView(t.dataset.view); });
 
-// 与后端 rules.change_semantics 同规则：方向明确才判好坏，未配置只显示数值方向。
+// 方向明确才判好坏，未配置只显示数值方向。
 function semanticOf(direction, delta){
   const d = (direction==='higher_better'||direction==='lower_better') ? direction : 'neutral';
   if(delta==null || delta==='' || !isFinite(Number(delta)))
@@ -454,24 +374,23 @@ $('changeGrid').onclick=e=>{
   if(card) card.classList.toggle('open');
 };
 
+// 下拉列表统一显示：第几次入院 · 评定单名字 · 期别 · 提交时间
 function pointLabel(p){
-  return '第'+esc(p.visit_seq||'-')+'次 · '+(PHASE[p.period]||'普通')+' · '+esc((p.submitted_at||'').slice(0,16))+' · v'+esc(p.form_version)+' r'+esc(p.revision);
+  return '第'+esc(p.visit_seq||'-')+'次入院 · '+esc(p.sheet_name||'评定单')+' · '+(PHASE[p.period]||'普通')+' · '+esc((p.submitted_at||'').slice(0,16));
 }
-// 用当前量表的历次评定初始化左右下拉，默认左=最早、右=最新（便于看全程变化）。
-function initPairView(d){
+// 用当前评定单的历次评定初始化下拉：并排默认左=最早、右=最新；变化卡片默认最近两次。
+function initPairView(){
   $('viewSwitch').style.display='block';
   const pts=_timelinePoints;
-  const opts=pts.map((p,i)=>'<option value="'+p.record_id+'">'+pointLabel(p)+'</option>').join('');
+  const opts=pts.map(p=>'<option value="'+p.record_id+'">'+pointLabel(p)+'</option>').join('')||'<option value="">无可比记录</option>';
   const usable=pts.length>=2;
-  $('leftSel').innerHTML=opts||'<option value="">无可比记录</option>';
-  $('rightSel').innerHTML=opts||'<option value="">无可比记录</option>';
+  $('leftSel').innerHTML=opts;
+  $('rightSel').innerHTML=opts;
   if(usable){ $('leftSel').value=pts[0].record_id; $('rightSel').value=pts[pts.length-1].record_id; }
   $('btnSwap').disabled=!usable;
-  // 变化卡片默认对比最近两次，仍可下拉选任意两次
-  const changeOpts=pts.map(p=>'<option value="'+p.record_id+'">'+pointLabel(p)+'</option>').join('');
-  $('baseSel').innerHTML=changeOpts||'<option value="">无可比记录</option>';
-  $('targetSel').innerHTML=changeOpts||'<option value="">无可比记录</option>';
-  if(pts.length>=2){
+  $('baseSel').innerHTML=opts;
+  $('targetSel').innerHTML=opts;
+  if(usable){
     $('baseSel').value=pts[pts.length-2].record_id;
     $('targetSel').value=pts[pts.length-1].record_id;
   }else if(pts.length===1){
@@ -479,15 +398,14 @@ function initPairView(d){
     $('targetSel').value=pts[0].record_id;
   }
   $('btnChangeSwap').disabled=!usable;
-  loadPairFrames();
-  // 查询新患者/新量表时回到趋势视图
-  switchView('trend');
+  // 查询新患者/新评定单时回到变化卡片视图
+  switchView('change');
 }
 function findPoint(rid){ return _timelinePoints.find(p=>String(p.record_id)===String(rid)); }
 function loadPairFrames(){
   const l=findPoint($('leftSel').value), r=findPoint($('rightSel').value);
   const render=(frame,metaEl,p,side)=>{
-    if(p){ frame.src=CMP_BASE+'/rehab-form-view?view_record='+encodeURIComponent(p.record_id); metaEl.textContent=side+' · '+pointLabel(p).replace(/<[^>]+>/g,''); }
+    if(p){ frame.src=CMP_BASE+'/rehab-form-view?view_record='+encodeURIComponent(p.record_id); metaEl.textContent=side+' · '+pointLabel(p); }
     else { frame.src='about:blank'; metaEl.textContent=side+' · 无记录'; }
   };
   render($('leftFrame'),$('leftMeta'),l,'左');
@@ -508,11 +426,7 @@ $('btnChangeSwap').onclick=()=>{
 
 $('btnSearch').onclick = search;
 $('patientSearch').addEventListener('keydown', e=>{ if(e.key==='Enter') search(); });
-$('btnTrend').onclick = showTrend;
-$('btnTrendCols').onclick = ()=>{
-  _trendCompact=!_trendCompact;
-  if(_lastTrendData) renderTrendTable(_lastTrendData,$('scaleSel').value);
-};
+$('scaleSel').onchange = ()=>loadTimeline();
 
 // ===== 内嵌模式：融入患者详情，控件由宿主页提供，通过 postMessage 联动 =====
 let _embedMode = false;
@@ -538,29 +452,22 @@ function cmpHeight(){
     const sel = $('scaleSel');
     const scales = Array.from(sel && sel.options || []).filter(o=>o.value)
       .map(o=>({value:o.value, label:o.textContent}));
-    // 把量表清单交宿主页渲染下拉；默认自动出第一个量表趋势。
+    // 把评定单清单交宿主页渲染下拉；默认自动出第一个评定单的变化卡片。
     cmpPost('ready', {scales:scales, patient_id:pid});
-    if(sel && !sel.disabled && sel.value){
-      await showTrend();
-      switchView('trend');
-    }
+    if(sel && !sel.disabled && sel.value) await loadTimeline();
     cmpHeight();
   }catch(e){ cmpPost('error', {message:e.message}); }
 })();
-// 宿主页指令：切视图 / 换量表 / 收起全部字段
+// 宿主页指令：切视图 / 换评定单
 window.addEventListener('message', e=>{
   if(!_embedMode)return;
   const d=e.data;
   if(!d || d.__rehab_cmp !== 1)return;
   if(d.type==='view'){
-    switchView(d.view||'trend');cmpHeight();
+    switchView(d.view||'change');cmpHeight();
   }else if(d.type==='scale'){
     const sel=$('scaleSel');
-    if(sel && d.sheet_code){sel.value=d.sheet_code; showTrend().then(cmpHeight);}
-  }else if(d.type==='compact'){
-    _trendCompact = !!d.compact;
-    if(_lastTrendData)renderTrendTable(_lastTrendData, $('scaleSel').value);
-    cmpHeight();
+    if(sel && d.sheet_code){sel.value=d.sheet_code; loadTimeline().then(cmpHeight);}
   }
 });
 // 内容高度变化（切 Tab、渲染表格）时通知宿主页自适应 iframe 高度

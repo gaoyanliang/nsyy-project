@@ -29,7 +29,7 @@ _TEMPLATE_COLUMNS = (
 )
 _RECORD_COLUMNS = (
     "session_id", "template_id", "period", "values_json", "form_version", "status",
-    "revision", "updated_by",
+    "revision", "updated_by", "submitted_at",
 )
 
 # 评定时间分期的合法期别；空串表示普通单（一份记录）。
@@ -52,13 +52,25 @@ _PERIOD_LABELS = (
 )
 
 
-def _derive_period(values: Any, template: Any) -> str:
-    """从单据填写值反推 period，兼容两类模板。
+def _has_period_fields(sheet: Any) -> bool:
+    """模板是否配置了「评定时间」期别字段（initial/mid/final 任一）。
 
-    1) period_mode=assess_time：按 sheet.period_fields 映射读取勾选值；
-    2) 旧版 stages 模板：period_mode 为空、period_fields 为空，但表里仍有
-       「评定时间」行，三个勾选框只有普通 label/key，按中文标签找到 key 再读值。
-    没有评定时间字段的记录单等返回空串，保持普通单口径不变。
+    这是判定「是否期别模板」的唯一依据：存在 period_fields 映射即按勾选存
+    初期/中期/末期三份独立记录，与导入时是否标过 period_mode 无关。
+    """
+    if not isinstance(sheet, dict):
+        return False
+    pf = sheet.get("period_fields")
+    if not isinstance(pf, dict):
+        return False
+    return any(str(pf.get(k) or "").strip() for k in ("initial", "mid", "final"))
+
+
+def _derive_period(values: Any, template: Any) -> str:
+    """按期别模板的 sheet.period_fields 映射读取勾选值，反推 period。
+
+    期别只认 schema 中显式配置的字段 key，不再扫描中文标签猜测；
+    没有 period_fields 的记录单（如治疗记录单）返回空串，保持单份记录语义。
     """
     if not isinstance(values, dict):
         return ""
@@ -69,21 +81,6 @@ def _derive_period(values: Any, template: Any) -> str:
             key = fields.get(p)
             if key and values.get(key):
                 return p
-    found: dict[str, str] = {}
-    for block in schema.get("blocks") or []:
-        for row in block.get("rows") or []:
-            for cell in row.get("cells") or []:
-                for part in cell.get("parts") or []:
-                    if not isinstance(part, dict) or part.get("type") != "checkbox":
-                        continue
-                    label = re.sub(r"\s+", "", str(part.get("label") or ""))
-                    for p, names in _PERIOD_LABELS:
-                        if label in names and p not in found:
-                            found[p] = str(part.get("key") or "")
-    for p in ("initial", "mid", "final"):
-        key = found.get(p)
-        if key and values.get(key):
-            return p
     return ""
 
 
@@ -153,6 +150,75 @@ def _field_diff(before: Any, after: Any) -> dict[str, Any]:
             "to": _clip_diff_value(new) if in_a else None,
         })
     return {"changed": changed, "count": len(changed)}
+
+
+def _schema_field_labels(schema: Any) -> dict[str, str]:
+    """从模板结构收集 {字段标签: 字段 key}（用于按标签读取记录单行内值）。"""
+    labels: dict[str, str] = {}
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            if node.get("key") and node.get("label") and node["label"] not in labels:
+                labels[node["label"]] = str(node["key"])
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+
+    walk((schema or {}).get("blocks", []))
+    return labels
+
+
+def _log_summary_ex(values: dict[str, Any], labels: dict[str, str]) -> dict[str, Any]:
+    """按模板字段标签从治疗记录单 values 抽取项目名、起止日期与治疗次数。
+
+    动态行值形如 ``{key}#{rowIndex}``，与前端 renderParts 一致。
+    """
+    def _row_values(label_pred) -> list[str]:
+        key = next((k for lab, k in labels.items() if label_pred(lab)), "")
+        if not key:
+            return []
+        prefix = key + "#"
+        out = []
+        for k in sorted((k for k in values if k.startswith(prefix)),
+                        key=lambda s: int(s[len(prefix):]) if s[len(prefix):].isdigit() else -1):
+            v = str(values.get(k) or "").strip()
+            if v and v not in out:
+                out.append(v)
+        return out
+
+    items = _row_values(lambda lab: any(w in lab for w in ("治疗方案", "治疗项目", "项目名称")))
+    dates = _row_values(lambda lab: lab.strip() in ("日期", "治疗日期"))
+    if not dates:
+        # 兜底：按 YYYY-MM-DD 形态取日期（兼容 schema 缺失的旧记录）
+        dates = sorted({str(v)[:10] for v in values.values()
+                        if re.match(r"^\d{4}-\d{2}-\d{2}(?:[T ]|$)", str(v or ""))})
+    if not items:
+        # 兜底：取动态行里非日期、非长文本的首个值
+        items = [str(v).strip() for v in values.values()
+                 if str(v or "").strip() and "。" not in str(v)
+                 and not re.match(r"^\d{4}-\d{2}-\d{2}", str(v))][:1]
+    item_name = "、".join(items[:3])
+    if len(dates) > 1:
+        date_range = f"{dates[0]} ~ {dates[-1]} · 共{len(dates)}次"
+    elif dates:
+        date_range = f"{dates[0]} · 共1次"
+    else:
+        date_range = ""
+    return {
+        "item_name": item_name,
+        "date_range": date_range,
+        "start_date": dates[0] if dates else "",
+        "end_date": dates[-1] if dates else "",
+        "session_count": len(dates),
+    }
+
+
+def _log_summary(values: dict[str, Any], labels: dict[str, str]) -> tuple[str, str]:
+    """兼容旧调用：返回 (项目名, 日期范围)。"""
+    s = _log_summary_ex(values, labels)
+    return s["item_name"], s["date_range"]
 
 
 class FormStore:
@@ -296,6 +362,7 @@ class FormStore:
             if draft:
                 template_id = int(draft["template_id"])
                 version = int(draft["version"])
+                template = sc.normalize_keys(template, template_id)
                 cur.execute(
                     "UPDATE rehab_form_template SET name = %s, schema_json = %s, "
                     "source_hash = %s, created_by = %s, remark = %s, template_type = %s, "
@@ -337,6 +404,12 @@ class FormStore:
                     values,
                 )
                 template_id = int(cur.lastrowid)
+                # 模板 ID 由数据库分配，落库后统一规范字段 key 为 t{ID}.f{序号} 并同步改写引用
+                template = sc.normalize_keys(template, template_id)
+                cur.execute(
+                    "UPDATE rehab_form_template SET schema_json = %s WHERE template_id = %s",
+                    (_dump(template), template_id),
+                )
                 action_note = "新建草稿"
             RehabStore._log_change(
                 cur,
@@ -360,9 +433,10 @@ class FormStore:
         return item
 
     def copy_template(self, template_id: int, operator: str) -> dict[str, Any]:
-        """复制模板为一份独立的新单据：新 sheet_code、字段 key 前缀同步替换、v1 草稿。
+        """复制模板为一份独立的新单据：定长新 sheet_code、字段 key 按新模板 ID 重编号、v1 草稿。
 
         原模板及其历史记录完全不变；新副本可独立编辑/发布/填单。
+        字段 key 与 sheet_code 解耦，不再累积 "_cp" 前缀，也不做全 schema 字符串替换。
         """
         src = self.get_template(template_id=int(template_id))
         if not src:
@@ -372,11 +446,10 @@ class FormStore:
         old_code = str(src.get("sheet_code") or sheet.get("code") or "")
         if not old_code:
             raise FormError("源模板缺少单据编号，无法复制")
-        # 新编号：保留可读前缀 + 随机短码，重试直到库内唯一。
-        prefix = re.sub(r"_\d+$", "", old_code) or "copy"
+        # 定长唯一编号；字段 key 由 save_template 按新 template_id 统一分配，与编号无关
         new_code = ""
         for _ in range(20):
-            cand = f"{prefix}_cp{uuid.uuid4().hex[:6]}"
+            cand = f"copy_{uuid.uuid4().hex[:8]}"
             if not self._db.query_one(
                 "SELECT 1 FROM rehab_form_template WHERE sheet_code = %s LIMIT 1", (cand,)
             ):
@@ -384,27 +457,6 @@ class FormStore:
                 break
         if not new_code:
             raise FormError("无法生成唯一的副本编号，请重试")
-        # 字段 key 形如 "{code}.r1c0...."；连同 show_if/computed/bind 引用一起替换前缀。
-        def rekey(text: Any) -> Any:
-            if not isinstance(text, str) or old_code not in text:
-                return text
-            return text.replace(old_code, new_code)
-
-        def walk(node: Any) -> None:
-            if isinstance(node, dict):
-                for k in list(node.keys()):
-                    v = node[k]
-                    if k in ("key", "show_if", "computed", "bind", "source_key") and isinstance(v, str):
-                        node[k] = rekey(v)
-                    elif k == "code" and isinstance(v, str):
-                        node[k] = rekey(v)
-                    else:
-                        walk(v)
-            elif isinstance(node, list):
-                for item in node:
-                    walk(item)
-
-        walk(schema)
         sheet["code"] = new_code
         # 副本名：去掉已有的"（副本）"后缀再追加，避免层层叠加。
         base_name = re.sub(r"（副本(?:-\d+)?）$", "", str(src.get("name") or "未命名"))
@@ -479,7 +531,13 @@ class FormStore:
                 remark, _now(),
             ),
         )
-        return int(cur.lastrowid), version
+        template_id = int(cur.lastrowid)
+        template = sc.normalize_keys(template, template_id)
+        cur.execute(
+            "UPDATE rehab_form_template SET schema_json = %s WHERE template_id = %s",
+            (_dump(template), template_id),
+        )
+        return template_id, version
 
     def save_log_template(self, raw: Any, operator: str, source_hash: str = "") -> dict[str, Any]:
         """简单记录单：结构固定、始终已发布，重复导入同一 docx 只更新内容不升版本。
@@ -508,6 +566,7 @@ class FormStore:
             if existing and not existing_customized:
                 template_id = int(existing["template_id"])
                 version = int(existing["version"])
+                template = sc.normalize_keys(template, template_id)
                 cur.execute(
                     "UPDATE rehab_form_template SET name = %s, schema_json = %s, source_hash = %s, "
                     "updated_at = %s WHERE template_id = %s",
@@ -827,10 +886,30 @@ class FormStore:
         if template_id:
             tpl = self.get_template(template_id=int(template_id))
             sheet_code = str((tpl or {}).get("sheet_code") or "")
+        sessions = self.find_sessions(pid)
+        if not sessions:
+            return []
+        # N+1 → 1：原来按每个 session 各查一次 list_records（最多 50 次往返），
+        # 改为一次 JOIN 取全量记录，按 session_id 分组后再组装。
+        sids = [int(s["session_id"]) for s in sessions]
+        ph = ",".join(["%s"] * len(sids))
+        rows = self._db.query_all(
+            "SELECT r.record_id, r.session_id, r.template_id, r.period, r.values_json, "
+            "r.form_version, r.status, r.revision, r.updated_by, r.created_at, r.updated_at, "
+            "r.submitted_at, t.sheet_code, t.name FROM rehab_form_record r "
+            "LEFT JOIN rehab_form_template t ON t.template_id = r.template_id "
+            f"WHERE r.session_id IN ({ph}) ORDER BY r.template_id, r.period, r.revision DESC",
+            tuple(sids),
+        )
+        by_session: dict[int, list[dict[str, Any]]] = {}
+        for row in rows:
+            rec = dict(row)
+            rec["values"] = _load(rec.pop("values_json"), {})
+            by_session.setdefault(int(rec.get("session_id") or 0), []).append(rec)
         result: list[dict[str, Any]] = []
-        for sess in self.find_sessions(pid):
+        for sess in sessions:
             sid = int(sess["session_id"])
-            for rec in self.list_records(sid):
+            for rec in by_session.get(sid, []):
                 if sheet_code and str(rec.get("sheet_code") or "") != sheet_code:
                     continue
                 result.append({
@@ -885,12 +964,16 @@ class FormStore:
     def list_patients(
         self, *, page: int = 1, page_size: int = 20, keyword: str = "",
         admit_from: str = "", admit_to: str = "", item_code: str = "",
+        order_status: str = "",
     ) -> dict[str, Any]:
         """历史患者分页列表：合并 rehab_form_session 与 rehab_visit 的 patient_id 去重。
 
         姓名优先取就诊表 patient_name；文书会话只有 patient_id 时以它兜底显示。
+        无任何文书记录的空草稿会话（选了患者未保存）不进患者列表。
         统计每个患者的文书数与就诊次数，按最近更新时间倒序。全部 SQL 参数化。
         admit_from/admit_to 按聚合后的 MAX(admit_date) 过滤（与列表展示的入院时间一致）。
+        order_status 按患者治疗状态过滤：active=治疗中 / stopped=已结束 / none=无医嘱；
+        列表同时返回每个患者的 order_status、active_count、closed_count 供展示与筛选。
         """
         p = max(1, int(page or 1))
         size = max(1, min(int(page_size or 20), 100))
@@ -905,6 +988,7 @@ class FormStore:
             "SELECT patient_id, '' AS patient_name, '' AS gender, '' AS age, '' AS dept_name, "
             "'' AS diagnosis_admit, '' AS admit_date, updated_at AS last_at, 1 AS src "
             "FROM rehab_form_session t0 WHERE t0.patient_id <> '' "
+            "AND EXISTS (SELECT 1 FROM rehab_form_record r0 WHERE r0.session_id = t0.session_id) "
             "UNION ALL "
             "SELECT patient_id, patient_name, gender, age, dept_name, diagnosis_admit, "
             "COALESCE(admit_date, '') AS admit_date, "
@@ -933,6 +1017,18 @@ class FormStore:
             having_parts.append("MAX(admit_date) <= %s")
             having_params.append(dto)
         having = " HAVING " + " AND ".join(having_parts) if having_parts else ""
+        ostatus = str(order_status or "").strip().lower()
+        if ostatus not in ("active", "stopped", "none"):
+            ostatus = ""
+        # 治疗状态按有效医嘱聚合（排除作废医嘱）：有 active 即治疗中，否则有 stopped 即已结束。
+        order_agg = (
+            " SELECT ro.patient_id, "
+            "SUM(CASE WHEN ro.status='active' THEN 1 ELSE 0 END) AS active_n, "
+            "SUM(CASE WHEN ro.status<>'active' THEN 1 ELSE 0 END) AS closed_n "
+            "FROM rehab_order ro "
+            "WHERE NOT EXISTS (SELECT 1 FROM rehab_order_void v WHERE v.his_order_id=ro.his_order_id) "
+            "GROUP BY ro.patient_id"
+        )
         agg_cols = (
             "SELECT patient_id, MAX(patient_name) AS patient_name, "
             "MAX(gender) AS gender, MAX(age) AS age, MAX(dept_name) AS dept_name, "
@@ -941,21 +1037,47 @@ class FormStore:
             "SUM(CASE WHEN src = 1 THEN 1 ELSE 0 END) AS doc_sessions, "
             "SUM(CASE WHEN src = 2 THEN 1 ELSE 0 END) AS visits "
         )
-        grouped = "FROM (" + union + ") t" + row_where + " GROUP BY patient_id" + having
-        # 总数：对分组结果再包一层计数，保证与日期过滤后的行数一致。
+        grouped = (
+            "FROM (" + union + ") t" + row_where + " GROUP BY patient_id" + having
+        )
+        # 治疗状态过滤：在聚合结果外层按 active_n/closed_n 判定（active 优先，其次 stopped，否则 none）。
+        status_conds: list[str] = []
+        status_params: list[Any] = []
+        if ostatus == "active":
+            status_conds.append("active_n > 0")
+        elif ostatus == "stopped":
+            status_conds.append("active_n = 0 AND closed_n > 0")
+        elif ostatus == "none":
+            status_conds.append("active_n = 0 AND closed_n = 0")
+        outer_joined = (
+            "SELECT y.*, COALESCE(oa.active_n, 0) AS active_n, "
+            "COALESCE(oa.closed_n, 0) AS closed_n FROM (" + agg_cols + grouped + ") y "
+            "LEFT JOIN (" + order_agg + ") oa ON oa.patient_id = y.patient_id"
+        )
+        status_where = " WHERE " + " AND ".join(status_conds) if status_conds else ""
+        outer = "SELECT z.* FROM (" + outer_joined + ") z" + status_where
+        # 总数：对过滤后的外层结果计数，保证与状态/日期过滤后的行数一致。
         total_row = self._db.query_one(
-            "SELECT COUNT(*) AS n FROM (" + agg_cols + grouped + ") x",
-            tuple(row_params + having_params),
+            "SELECT COUNT(*) AS n FROM (" + outer + ") x",
+            tuple(row_params + having_params + status_params),
         )
         total = int((total_row or {}).get("n") or 0)
         rows = self._db.query_all(
-            agg_cols + grouped + " ORDER BY last_at DESC, patient_id LIMIT %s OFFSET %s",
-            tuple(row_params + having_params + [size, offset]),
+            outer + " ORDER BY last_at DESC, patient_id LIMIT %s OFFSET %s",
+            tuple(row_params + having_params + status_params + [size, offset]),
         )
         patients = []
         for row in rows:
             item = dict(row)
             pid = str(item.get("patient_id") or "")
+            active_n = int(item.get("active_n") or 0)
+            closed_n = int(item.get("closed_n") or 0)
+            if active_n > 0:
+                st = "active"
+            elif closed_n > 0:
+                st = "stopped"
+            else:
+                st = "none"
             patients.append({
                 "patient_id": pid,
                 "patient_name": str(item.get("patient_name") or "").strip() or pid,
@@ -967,13 +1089,17 @@ class FormStore:
                 "last_at": str(item.get("last_at") or ""),
                 "doc_sessions": int(item.get("doc_sessions") or 0),
                 "visits": int(item.get("visits") or 0),
+                "order_status": st,
+                "active_count": active_n,
+                "closed_count": closed_n,
             })
         return {"patients": patients, "total": total, "page": p, "page_size": size}
 
     def list_patient_documents(self, patient_id: str) -> list[dict[str, Any]]:
         """某患者的全部文书记录（跨会话、跨版本），附 kind 区分评定单/记录单。
 
-        一次 JOIN 模板表取 schema_json 解析 sheet.kind；不逐条查模板，避免 N+1。
+        一次 JOIN 模板表，服务端只抽 ``$.sheet.kind`` 标量；不把整份 schema_json
+        随每条记录传输/解析，避免同一模板被重复拉 N 份，也不逐条查模板（无 N+1）。
         """
         pid = str(patient_id or "").strip()
         if not pid:
@@ -981,7 +1107,8 @@ class FormStore:
         rows = self._db.query_all(
             "SELECT r.record_id, r.session_id, r.template_id, r.period, r.values_json, "
             "r.form_version, r.status, r.revision, r.updated_by, r.updated_at, r.submitted_at, "
-            "s.visit_no, s.stage AS session_stage, t.sheet_code, t.name, t.schema_json "
+            "s.visit_no, s.stage AS session_stage, t.sheet_code, t.name, "
+            "JSON_UNQUOTE(JSON_EXTRACT(t.schema_json, '$.sheet.kind')) AS sheet_kind "
             "FROM rehab_form_record r "
             "LEFT JOIN rehab_form_session s ON s.session_id = r.session_id "
             "LEFT JOIN rehab_form_template t ON t.template_id = r.template_id "
@@ -992,11 +1119,32 @@ class FormStore:
         for row in rows:
             item = dict(row)
             item["values"] = _load(item.pop("values_json"), {})
-            schema = _load(item.pop("schema_json", None), {})
-            item["kind"] = (
-                (schema.get("sheet") or {}).get("kind") or sc.SHEET_ASSESSMENT
-            )
+            item["kind"] = str(item.pop("sheet_kind", "") or "") or sc.SHEET_ASSESSMENT
             result.append(item)
+        # 治疗记录单：按模板版本取字段标签，抽真实治疗项目名与治疗日期范围
+        # （一次批量查模板，不逐条查库；不把整份 schema_json 放进响应）
+        log_rows = [it for it in result
+                    if it["kind"] == sc.SHEET_LOG and isinstance(it.get("values"), dict)]
+        if log_rows:
+            tids = sorted({int(it["template_id"]) for it in log_rows})
+            ph = ",".join(["%s"] * len(tids))
+            sch_rows = self._db.query_all(
+                "SELECT template_id, version, schema_json FROM rehab_form_template "
+                f"WHERE template_id IN ({ph})",
+                tids,
+            )
+            label_maps = {
+                (int(sr["template_id"]), int(sr.get("version") or 0)): _schema_field_labels(_load(sr.get("schema_json"), {}))
+                for sr in sch_rows
+            }
+            for it in log_rows:
+                labels = label_maps.get((int(it["template_id"]), int(it.get("form_version") or 0)), {})
+                summary = _log_summary_ex(it["values"], labels)
+                it["item_name"] = summary["item_name"]
+                it["date_range"] = summary["date_range"]
+                it["start_date"] = summary["start_date"]
+                it["end_date"] = summary["end_date"]
+                it["session_count"] = summary["session_count"]
         return result
 
     def save_record(
@@ -1022,50 +1170,65 @@ class FormStore:
         session = self.get_session(int(session_id))
         if not session:
             raise FormError("填单会话不存在")
-        # 期别优先取单据内「评定时间」勾选，兼容 period_mode 为空的旧版 stages 模板。
+        # 期别优先取单据内「评定时间」勾选；是否期别模板以 sheet.period_fields 判定。
         derived = _derive_period(values, template)
         sheet = (template.get("schema") or {}).get("sheet") or {}
-        if sheet.get("period_mode") == "assess_time":
-            # 分期模板：勾选优先，未勾时允许兼容既有显式传参；都没有则拒绝。
+        if _has_period_fields(sheet):
+            # 期别模板（全部带评定时间勾选的评估单）：必须勾选；未勾时兼容既有显式传参。
             period = derived or _normalize_period(period)
             if not period:
-                raise FormError("该单据按评定时间分初期/中期/末期三份，请指定期别")
+                raise FormError("该单据需按评定时间分初期/中期/末期三份，请先勾选评定时间对应的期别")
         else:
-            # 普通模板：仅在单据确有偿定时间字段时按勾选写期别，否则忽略误传的 period。
-            period = derived
+            # 无期别字段的模板（如治疗记录单）：忽略误传的 period，保持单份记录语义。
+            period = ""
         latest = self._db.query_one(
             "SELECT record_id, revision, status, values_json FROM rehab_form_record "
             "WHERE session_id = %s AND template_id = %s AND period = %s "
             "ORDER BY revision DESC LIMIT 1",
             (int(session_id), int(template_id), period),
         )
-        revision = int((latest or {}).get("revision") or 0) + 1
-        status = sc.RECORD_DRAFT
+        # 保存即进入可签名状态（submitted）；CA 签名是唯一正式生效动作（signed）。
+        # RECORD_DRAFT 仅作存量兼容，不再产生新草稿。
+        status = sc.RECORD_SUBMITTED
+        now = _now()
         # 旧版多阶段模板（sheet.stages，已不再新导入）分多次填写时继承此前阶段的值；
         # 评定时间分期单（period_mode）三份独立，互不合并。
         stages = sheet.get("stages") or []
+        prior = _load((latest or {}).get("values_json"), {}) if latest else {}
         if stages:
-            prior = _load((latest or {}).get("values_json"), {})
             merged = dict(prior) if isinstance(prior, dict) else {}
             merged.update(values)
             values = merged
+        # 签名位只能由云签回填链路写入，普通保存不得伪造或覆盖已有签名。
+        values = sc.protect_sign_values(template.get("schema"), values, prior)
         values_json = _dump(values)
+        # 已签名记录禁止覆盖或另插副本：必须先撤销签名再编辑，避免签名落到新副本。
+        if latest and latest["status"] == sc.RECORD_SIGNED:
+            raise FormError("该记录已签名，请先撤销签名后再修改")
+        # 同一 (session, template, period) 最新记录未签名时原地保存：
+        # 存量草稿不升版（收敛为 submitted），已保存待签记录升 revision 留痕。
+        reusable = latest and latest["status"] in (sc.RECORD_DRAFT, sc.RECORD_SUBMITTED)
         with self._db.transaction() as cur:
-            if latest and latest["status"] == sc.RECORD_DRAFT:
-                revision = int(latest["revision"])
+            if reusable:
+                revision = int(latest["revision"]) + (
+                    0 if latest["status"] == sc.RECORD_DRAFT else 1
+                )
                 cur.execute(
-                    "UPDATE rehab_form_record SET values_json = %s, updated_by = %s "
-                    "WHERE record_id = %s",
-                    (values_json, str(operator or "")[:64], int(latest["record_id"])),
+                    "UPDATE rehab_form_record SET values_json = %s, status = %s, "
+                    "submitted_at = COALESCE(submitted_at, %s), revision = %s, "
+                    "updated_by = %s WHERE record_id = %s",
+                    (values_json, status, now, revision,
+                     str(operator or "")[:64], int(latest["record_id"])),
                 )
                 record_id = int(latest["record_id"])
             else:
+                revision = int(latest["revision"]) + 1 if latest else 1
                 cur.execute(
                     f"INSERT INTO rehab_form_record ({', '.join(_RECORD_COLUMNS)}) "
                     f"VALUES ({', '.join(['%s'] * len(_RECORD_COLUMNS))})",
                     (
                         int(session_id), int(template_id), period, values_json, template["version"],
-                        status, revision, str(operator or "")[:64],
+                        status, revision, str(operator or "")[:64], now,
                     ),
                 )
                 record_id = int(cur.lastrowid)
@@ -1082,11 +1245,15 @@ class FormStore:
         return self.get_record(record_id) or {}
 
     def submit_record(self, record_id: int, operator: str) -> dict[str, Any]:
+        """兼容旧提交入口：保存已直接落 submitted，此处仅对存量 draft 补提交。
+
+        已提交/已签名记录幂等返回，不报错、不回退状态、不覆盖 submitted_at。
+        """
         item = self.get_record(int(record_id))
         if not item:
             raise FormError("填单记录不存在")
         if item["status"] != sc.RECORD_DRAFT:
-            raise FormError("只有草稿记录可以提交")
+            return item
         with self._db.transaction() as cur:
             cur.execute(
                 "UPDATE rehab_form_record SET status = %s, submitted_at = %s, updated_by = %s "
@@ -1105,7 +1272,8 @@ class FormStore:
         return self.get_record(int(record_id)) or {}
 
     def update_record(
-        self, record_id: int, values: Any, operator: str
+        self, record_id: int, values: Any, operator: str, *, expected_revision: int,
+        allow_sign_fields: bool = False,
     ) -> dict[str, Any]:
         """编辑既有历史记录：原地升 revision、留痕，不改变状态/提交/签名时间。
 
@@ -1119,6 +1287,10 @@ class FormStore:
         item = self.get_record(int(record_id))
         if not item:
             raise FormError("填单记录不存在")
+        if item.get("status") == sc.RECORD_SIGNED:
+            raise FormError("该记录已签名，请先撤销签名后再修改")
+        if int(item.get("revision") or 0) != int(expected_revision):
+            raise FormError("记录已被他人更新，请刷新后重试")
         # 编辑保存时同步期别：单据里勾了「评定时间」就按勾选写 period，
         # 没有该字段则沿用原记录期别，不误清空。
         template = self.get_template(
@@ -1127,14 +1299,24 @@ class FormStore:
         period = _derive_period(values, template) or _normalize_period(item.get("period"))
         revision = int(item.get("revision") or 0) + 1
         before_values = item.get("values") or {}
+        if not allow_sign_fields:
+            values = sc.protect_sign_values(
+                (template or {}).get("schema"), values, before_values,
+            )
         diff = _field_diff(before_values, values)
         values_json = _dump(values)
+        updated_at = _now()
         with self._db.transaction() as cur:
             cur.execute(
                 "UPDATE rehab_form_record SET values_json = %s, revision = %s, "
-                "updated_by = %s, period = %s WHERE record_id = %s",
-                (values_json, revision, str(operator or "")[:64], period, int(record_id)),
+                "updated_by = %s, period = %s, updated_at = %s "
+                "WHERE record_id = %s AND revision = %s "
+                "AND status <> %s",
+                (values_json, revision, str(operator or "")[:64], period, updated_at,
+                 int(record_id), int(expected_revision), sc.RECORD_SIGNED),
             )
+            if cur.rowcount != 1:
+                raise FormError("记录已被他人更新或已签名，请刷新后重试")
             RehabStore._log_change(
                 cur,
                 operator=operator,
@@ -1192,27 +1374,27 @@ class FormStore:
             )
         return data
 
-    def sign_record(self, record_id: int, operator: str) -> dict[str, Any]:
-        """签名留痕：把已提交记录标记为 signed，记录签名人/时间，并同步会话状态。
+    def sign_record(self, record_id: int, operator: str, *, signer_id: str = "") -> dict[str, Any]:
+        """签名留痕：把已保存记录标记为 signed，记录签名人/时间，并同步会话状态。
 
-        这里只做"签名状态标记 + 审计留痕"，不替代 CA 电子签名本身；
-        真实 CA 签署由对接层完成后再调用本接口落状态。
+        保存即已可签名（含未迁移的存量 draft）；只拒绝重复签名。
+        由 doctor_sign 在 CA 云签（sign_push + 时间戳）成功后调用，落状态与审计；
+        signed_by 统一写服务端复核后的云签账号，不接受客户端自报身份。
         """
         item = self.get_record(int(record_id))
         if not item:
             raise FormError("填单记录不存在")
-        if item["status"] == sc.RECORD_DRAFT:
-            raise FormError("只有已提交的记录可以标记签名")
         if item["status"] == sc.RECORD_SIGNED:
             raise FormError("该记录已签名，无需重复操作")
         sid = int(item["session_id"])
         now = _now()
         who = str(operator or "")[:64]
+        signed_by = str(signer_id or operator or "")[:64]
         with self._db.transaction() as cur:
             cur.execute(
                 "UPDATE rehab_form_record SET status = %s, signed_at = %s, signed_by = %s, "
-                "updated_by = %s WHERE record_id = %s",
-                (sc.RECORD_SIGNED, now, who, who, int(record_id)),
+                "submitted_at = COALESCE(submitted_at, %s), updated_by = %s WHERE record_id = %s",
+                (sc.RECORD_SIGNED, now, signed_by, now, who, int(record_id)),
             )
             cur.execute(
                 "UPDATE rehab_form_session SET status = %s, updated_at = %s WHERE session_id = %s",
@@ -1226,6 +1408,6 @@ class FormStore:
                 target_key=f"record#{record_id}r{item['revision']}",
                 summary="签名留痕",
                 before={"status": item["status"]},
-                after={"status": sc.RECORD_SIGNED, "signed_by": who},
+                after={"status": sc.RECORD_SIGNED, "signed_by": signed_by},
             )
         return self.get_record(int(record_id)) or {}

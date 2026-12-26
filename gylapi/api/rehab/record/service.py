@@ -1,8 +1,7 @@
 """康复临床业务编排层（Phase 1-3）。
 
-职责：医嘱同步字段映射与入库、计划生成、评定单生成（含选单/护栏/分期）、
-分配评分、签名（医生复用交接班服务、患者占位图片）。
-纯规则判定在 rules.py，持久化在 store.py；本层负责编排与跨模块调用。
+职责：医嘱同步字段映射与入库、计划生成、评定单生成（含选单/护栏/分期）、分配评分。
+医生签名由 record/doctor_sign.py 独立编排；纯规则判定在 rules.py，持久化在 store.py。
 """
 
 from __future__ import annotations
@@ -10,7 +9,6 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from typing import Any, Iterable, Mapping, Sequence
 
-from ....common.global_tools import SignError, call_yangcheng_sign_serve
 from ....core.logging import get_logger
 from .. import clinical_config as cfg
 from . import rules
@@ -27,27 +25,30 @@ logger = get_logger("gylapi.rehab.clinical")
 # ============================================================================
 ORDER_FIELD_MAP = {
     "patient_id": ("住院号", "patient_id", "zhuyuanhao"),
-    "visit_no": ("病人住院id", "visit_no", "bingrenzyid"),
+    "visit_no": ("病人住院id", "病人住院ID", "visit_no", "bingrenzyid"),
     "visit_seq": ("住院次数", "visit_seq", "zhuyuancs"),
-    "patient_name": ("病人姓名", "patient_name", "xingming"),
-    "gender": ("性别", "gender", "xingbie"),
+    "patient_name": ("病人姓名", "patient_name", "xingming", "bingrenxm"),
+    "gender": ("性别", "gender", "xingbie", "xingbiemc"),
     "age": ("年龄", "age", "nianling"),
-    "admit_date": ("入院时间", "admit_date", "ruyuansj", "入院日期"),
-    "discharge_date": ("出院时间", "discharge_date", "chuyuansj", "出院日期"),
-    "bed_no": ("床号", "bed_no", "chuanghao"),
-    "ward_name": ("病区", "ward_name", "bingqu"),
-    "item_code": ("医嘱项目id", "item_code", "yizhuid"),
+    "admit_date": ("入院时间", "admit_date", "ruyuan", "ruyuansj", "入院日期"),
+    "discharge_date": ("出院时间", "discharge_date", "chuyuan", "chuyuansj", "出院日期"),
+    "bed_no": ("床号", "bed_no", "chuanghao", "dangqiancwbm"),
+    "ward_name": ("病区", "ward_name", "bingqu", "dangqianbqmc"),
+    "item_code": ("医嘱项目id", "医嘱项目ID", "item_code", "yizhuxmid"),
     "item_name": ("医嘱名称", "item_name", "yizhumc"),
-    "frequency_text": ("频次", "frequency_text", "pincl"),
-    "order_flag": ("医嘱标志", "order_flag", "yizhubz"),       # 长嘱/临嘱
+    "frequency_text": ("频次", "frequency_text", "pincl", "pincimc"),
+    "order_flag": ("医嘱标志", "order_flag", "yizhubz", "changqilsbz"),  # 长嘱/临嘱
     "start_at": ("医嘱开始执行时间", "start_at", "kaishisj"),
     "end_at": ("医嘱结束时间", "end_at", "jieshusj"),
     "status": ("医嘱状态", "status", "yizhuzt"),
-    "dept_code": ("病人科室id", "dept_code", "bingrenksid"),
-    "dept_name": ("病人科室", "dept_name", "bingrenksmc"),
-    "diagnosis": ("入院诊断", "diagnosis", "ruyuanzd"),
-    "diagnosis_discharge": ("出院诊断", "diagnosis_discharge", "chuyuanzd"),
+    "dept_code": ("病人科室id", "dept_code", "bingrenksid", "dangqianksid"),
+    "dept_name": ("病人科室", "dept_name", "bingrenksmc", "dangqianksmc"),
+    "diagnosis": ("入院诊断", "diagnosis", "ruyuanzd", "diagnosis_admit"),
+    "diagnosis_discharge": ("出院诊断", "diagnosis_discharge", "chuyuanzd", "diagnosis_discharge"),
 }
+
+# HIS 医嘱ID（医嘱记录唯一项）：他处 his_order_id 一律取它，缺失时才回退项目ID。
+HIS_ORDER_ID_FIELDS = ("医嘱ID", "yizhuid", "his_order_id")
 
 # 长嘱/临嘱取值归一化
 _LONG_VALUES = frozenset({"长嘱", "长期", "long", "1"})
@@ -87,7 +88,7 @@ def normalize_order(raw: Mapping[str, Any]) -> dict[str, Any]:
     freq_per_day, _ = rules.parse_frequency(freq_text)
 
     status_raw = str(_field(raw, "status", "")).strip()
-    # 结束时间：长嘱在院执行中（已执行/在用）为空，停止时回填
+    # 结束时间：长嘱在院执行中（已执行/在用）为空，停止/撤销时回填
     end_at = _field(raw, "end_at", None) or None
     if status_raw in ("已执行", "在用", "执行中", "active"):
         end_at = None
@@ -99,7 +100,12 @@ def normalize_order(raw: Mapping[str, Any]) -> dict[str, Any]:
     diag_for_map = diagnosis or diagnosis_discharge
 
     return {
-        "his_order_id": str(_field(raw, "item_code", "") or _field(raw, "his_order_id", "")),
+        # 医嘱ID 是医嘱记录的唯一项；缺省才回退项目ID（兼容旧测试数据）
+        "his_order_id": str(
+            _field(raw, "his_order_id", "")
+            or next((str(raw.get(k)).strip() for k in HIS_ORDER_ID_FIELDS if raw.get(k)), "")
+            or _field(raw, "item_code", "")
+        ),
         "his_version": str(_field(raw, "his_version", "1") or "1"),
         "patient_id": str(_field(raw, "patient_id", "")),
         "visit_no": str(_field(raw, "visit_no", "")),
@@ -145,14 +151,20 @@ def _parse_dt(value: Any) -> Any:
 
 
 def _normalize_status(raw: str, order_type: str) -> str:
-    if raw in ("已停止", "stopped", "cancelled", "作废"):
+    """HIS 医嘱状态 → 康复系统状态。
+
+    - 已停止 → stopped：治疗周期正常结束（计划结束、不再滚动，保留历史）；
+    - 已撤销 → cancelled：周期中途停止（计划结束、不再进行，关闭未完成待办）；
+    - 已执行/已确认 → active；其余未确认状态不会进入 SQL。
+    """
+    if raw in ("已撤销", "撤销", "取消", "cancelled", "canceled", "作废"):
+        return "cancelled"
+    if raw in ("已停止", "停止", "stopped"):
         return "stopped"
-    if raw in ("已执行", "active", "在用", "执行中"):
+    if raw in ("已执行", "active", "在用", "执行中", "已确认"):
         return "active"
     if raw in ("completed", "完成"):
         return "completed"
-    if raw in ("cancelled", "取消"):
-        return "cancelled"
     return "synced"
 
 
@@ -161,22 +173,29 @@ def sync_orders(
     rows: Iterable[Mapping[str, Any]],
     *,
     operator: str,
-    sync_key: str = "rehab_order_update_time",
-    cursor_value: str = "",
 ) -> dict[str, int]:
     """医嘱同步主流程（R1/R2/R6）：归一化→幂等入库→建就诊→建计划。
 
+    医嘱状态语义（2026-12-24 确认）：
+      - stopped（已停止）：治疗周期正常结束，计划置 stopped，不再滚动，保留历史；
+      - cancelled（已撤销）：周期中途停止，计划置 cancelled，不再进行并关闭该计划未完成待办；
+      - 其余：计划置 active。
+
     游标推进在调用方整批成功后执行（此处返回统计，sync_job 负责 set_sync_state）。
     """
-    stats = {"rows": 0, "orders_new": 0, "orders_updated": 0, "visits": 0, "plans_new": 0}
+    stats = {"rows": 0, "orders_new": 0, "orders_updated": 0, "visits": 0,
+             "plans_new": 0, "plans_updated": 0, "tasks_closed": 0}
     # 先按 visit_no 收集，取每住院最早开始的计划标 is_first
     earliest_by_visit: dict[str, Any] = {}
     normalized: list[dict[str, Any]] = []
     for raw in rows:
         item = normalize_order(raw)
         if not item["visit_no"] or not item["his_order_id"]:
-            logger.warning("order_sync_skip_missing_key visit_no=%s item=%s",
-                           item["visit_no"], item["item_name"])
+            logger.warning(
+                "医嘱同步跳过缺少关键字段（rehab.record.service.sync_orders）"
+                "病人住院id=%s 医嘱名称=%s",
+                item["visit_no"], item["item_name"],
+            )
             continue
         normalized.append(item)
         start = item["start_at"]
@@ -214,14 +233,20 @@ def sync_orders(
         )
         plan_item = dict(item)
         plan_item["is_first"] = 1 if is_first else 0
-        # 停止医嘱回填结束时间
-        if item["status"] == "stopped":
-            plan_item["status"] = "stopped"
+        # 医嘱状态 → 计划状态：已停止/已撤销都结束周期，但含义不同
+        if item["status"] in ("stopped", "cancelled"):
+            plan_item["status"] = item["status"]
         else:
             plan_item["status"] = "active"
-        _, plan_new = store.upsert_plan(plan_item, operator=operator)
+        plan_id, plan_new = store.upsert_plan(plan_item, operator=operator)
         if plan_new:
             stats["plans_new"] += 1
+        else:
+            stats["plans_updated"] += 1
+        # 已撤销：关闭该计划下未完成待办，不再进行
+        if item["status"] == "cancelled" and plan_id:
+            closed = store.close_open_tasks_for_plan(plan_id, operator=operator)
+            stats["tasks_closed"] += int(closed or 0)
     return stats
 
 
@@ -235,10 +260,13 @@ def build_assessment_plan(
     operator: str,
     is_new: bool,
     done_days: int = 0,
+    assignee: str = "",
 ) -> list[int]:
     """为单个治疗计划生成评定单（通用 + 特殊命中），返回 assessment_id 列表。
 
     通用评定取 is_first 计划算 D；特殊评定按该计划自身的 D。
+    assignee 为待办（待选模板/待复核）的负责人：默认当前操作人；分配评估师时传
+    被分配评估师姓名，让待办落到真正要做评定的人身上。
     """
     plan = store.get_plan(plan_id)
     if not plan:
@@ -275,7 +303,7 @@ def build_assessment_plan(
             store.add_task({
                 "type": "template_pick", "source_type": "assessment", "source_id": str(aid),
                 "patient_id": plan.get("patient_id"), "visit_no": plan.get("visit_no"),
-                "assignee": operator, "remark": "通用评定单科室+诊断映射不到，请人工选择模板",
+                "assignee": assignee or operator, "remark": "通用评定单科室+诊断映射不到，请人工选择模板",
             }, operator=operator)
         # 老数据强制映射 → need_review 待办
         if mapping_result["need_review"]:
@@ -328,7 +356,7 @@ def build_assessment_plan(
             store.add_task({
                 "type": "template_pick", "source_type": "assessment", "source_id": str(aid),
                 "patient_id": plan.get("patient_id"), "visit_no": plan.get("visit_no"),
-                "assignee": operator, "remark": f"特殊项目（{special_type}）多选一，请人工选择模板",
+                "assignee": assignee or operator, "remark": f"特殊项目（{special_type}）多选一，请人工选择模板",
             }, operator=operator)
     return result
 
@@ -336,27 +364,6 @@ def build_assessment_plan(
 # ============================================================================
 # 分配评分算法（Phase 3，R9，确定性评分）
 # ============================================================================
-def score_assignment(
-    *,
-    day_load: int,
-    day_cap: int,
-    same_therapist: bool,
-    week_load: int,
-    week_cap: int,
-    skill_match: bool,
-) -> float:
-    """软目标评分（高者胜）；权重来自 A7 细分，均为不可变常量。"""
-    w_load, w_continue, w_fair, w_skill = 0.4, 0.4, 0.1, 0.1
-    cap = max(1, day_cap)
-    wcap = max(1, week_cap)
-    return (
-        w_load * (1 - min(day_load, cap) / cap)
-        + w_continue * (1 if same_therapist else 0)
-        + w_fair * (1 - min(week_load, wcap) / wcap)
-        + w_skill * (1 if skill_match else 0)
-    )
-
-
 def validate_swap(assignments: Sequence[Mapping[str, Any]]) -> None:
     """调换硬校验（R10/#9）：所有待调换任务必须「未开始」且同日。"""
     if not assignments:
@@ -370,64 +377,89 @@ def validate_swap(assignments: Sequence[Mapping[str, Any]]) -> None:
 
 
 # ============================================================================
-# 签名（Phase 2，R14/#14）
+# 管理员手动分配（待分配计划 → 治疗师 / 评估师）
 # ============================================================================
-def doctor_sign(
+def assign_plan(
     store: ClinicalStore,
     *,
-    user_id: str,
-    user_name: str,
-    biz_type: str,
-    biz_id: str,
-    msg: str,
+    plan_id: int,
+    staff_id: int,
+    role: str,
+    assign_date: str,
+    slot: str,
     operator: str,
+    with_assessment: bool = False,
 ) -> dict[str, Any]:
-    """医生签名：复用交接班 call_yangcheng_sign_serve（3 次重试、业务原因透出）。
+    """管理员把待分配计划手动分配给治疗师/评估师。
 
-    签名服务失败抛 SignError，由路由层透出业务原因（如 20002 用户暂未登录），
-    不伪装成功。
+    - 计划必须存在且为 active，否则不允许分配；
+    - role 只能是 therapist / assessor，且必须与所选人员岗位一致；
+    - 写 rehab_assignment（source=manual），保留 plan_id/visit_no/patient_id；
+    - with_assessment=True 且角色为 assessor 时，为计划生成评定单（通用+特殊）。
     """
-    sign_param = {
-        "user_id": str(user_id),
-        "user_name": str(user_name),
-        "msg": str(msg),
-    }
-    # 真实签名产物由交接班服务返回；本层只负责调用与落痕
-    result = call_yangcheng_sign_serve(sign_param)
-    sign_data = result if isinstance(result, dict) else {"raw": result}
-    store.add_sign({
-        "biz_type": biz_type,
-        "biz_id": biz_id,
-        "signer_type": "doctor",
-        "user_id": user_id,
-        "user_name": user_name,
-        "user_title": sign_data.get("user_title", ""),
-        "sign_img": sign_data.get("sign_img", ""),
-        "sign_data": sign_data,
-        "sign_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-    }, operator=operator, action=cfg.ACTION_SIGN_DOCTOR)
-    return sign_data
+    from .. import config as rehab_cfg
+    from ..schedule.store import RehabStore
 
+    plan = store.get_plan(int(plan_id))
+    if not plan:
+        raise ClinicalError("治疗计划不存在")
+    if str(plan.get("status") or "") != "active":
+        raise ClinicalError("只有 active 计划可分配（已停止/已撤销不再分配）")
+    role_code = str(role or "").strip()
+    if role_code not in (rehab_cfg.ROLE_THERAPIST, rehab_cfg.ROLE_ASSESSOR):
+        raise ClinicalError("分配岗位必须是 therapist（治疗师）或 assessor（评估师）")
+    staff = RehabStore(store._db).get_staff(int(staff_id))
+    if not staff:
+        raise ClinicalError("分配人员不存在")
+    if str(staff.get("role") or "") != role_code:
+        raise ClinicalError("分配岗位与人员岗位不一致")
+    if not str(assign_date or "").strip():
+        raise ClinicalError("分配日期不能为空")
+    slot_code = str(slot or "AM").strip().upper()
+    if slot_code not in ("AM", "PM"):
+        raise ClinicalError("时段只能是 AM 或 PM")
 
-def patient_sign(
-    store: ClinicalStore,
-    *,
-    patient_name: str,
-    biz_type: str,
-    biz_id: str,
-    operator: str,
-) -> dict[str, Any]:
-    """患者签名：占位手写体 PNG（非 CA 法律效力），后续替换为正式方案。"""
-    from .patient_sign import generate_patient_signature
+    aid = store.upsert_assignment({
+        "assign_date": str(assign_date).strip(),
+        "slot": slot_code,
+        "patient_id": str(plan.get("patient_id") or ""),
+        "visit_no": str(plan.get("visit_no") or ""),
+        "plan_id": int(plan_id),
+        "staff_id": int(staff_id),
+        "role": role_code,
+        "source": "manual",
+        "start_status": "未开始",
+    }, operator=operator)
 
-    img = generate_patient_signature(patient_name)
-    store.add_sign({
-        "biz_type": biz_type,
-        "biz_id": biz_id,
-        "signer_type": "patient",
-        "user_name": patient_name,
-        "sign_img": img,
-        "sign_data": {"mode": "placeholder_handwritten"},
-        "sign_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-    }, operator=operator, action=cfg.ACTION_SIGN_PATIENT)
-    return {"sign_img": img, "mode": "placeholder_handwritten"}
+    staff_name = str(staff.get("staff_name") or "")
+    assessment_ids: list[int] = []
+    if with_assessment and role_code == rehab_cfg.ROLE_ASSESSOR:
+        assessment_ids = build_assessment_plan(
+            store, int(plan_id), operator=operator, is_new=True, done_days=0,
+            assignee=staff_name,
+        )
+
+    # 分配后自动生成待办提醒被分配人员：治疗师=待治疗（可跳转补记录），评估师=待评定。
+    # 待办按 (type, source_type=assignment, source_id=assign_id, assignee) 幂等。
+    task_type = "treat_today" if role_code == rehab_cfg.ROLE_THERAPIST else "assessment_initial"
+    remark = (
+        f"已分配：{plan.get('item_name','')}（{assign_date} {slot_code}）"
+        + ("，请完成首次治疗并补记录" if role_code == rehab_cfg.ROLE_THERAPIST else "，请完成首次评定")
+    )
+    task_id = store.add_task({
+        "type": task_type,
+        "source_type": "assignment",
+        "source_id": str(aid),
+        "patient_id": str(plan.get("patient_id") or ""),
+        "visit_no": str(plan.get("visit_no") or ""),
+        "assignee": staff_name,
+        "due_at": str(assign_date).strip() + (" 08:00:00" if slot_code == "AM" else " 13:00:00"),
+        "remark": remark,
+    }, operator=operator)
+
+    logger.info(
+        "手动分配计划完成（rehab.record.service.assign_plan）计划=%s 岗位=%s 人员=%s 分配=%s 待办=%s 评定单=%s",
+        plan_id, role_code, staff_id, aid, task_id, assessment_ids,
+    )
+    return {"assign_id": aid, "plan_id": int(plan_id), "role": role_code,
+            "assessment_ids": assessment_ids, "task_id": task_id}

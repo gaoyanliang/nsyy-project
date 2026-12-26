@@ -49,7 +49,7 @@ def overview(request: Request) -> Any:
 
 @router.get("/timeline")
 def timeline(request: Request) -> Any:
-    """指定患者+量表的跨住院分数趋势（含期别、Δ）。"""
+    """指定患者+评定单的跨住院历次记录（含期别、数值与方向）。"""
     try:
         data = payload(request)
         pid = str(data.get("patient_id") or "").strip()

@@ -70,9 +70,9 @@ SOURCE_GENERATED = "generated"
 SOURCE_IMPORTED = "imported"
 SOURCE_MANUAL = "manual"
 
-# 操作记录：接口入参 operator 优先，未传时固定为当前使用账号；
-# 将来 OA 嵌入后由 iframe URL/请求头传入 user_name，无需改表结构。
-DEFAULT_OPERATOR = "刘春敏"
+# 操作记录：操作人取当前登录人（请求体 operator/operator_user_name/name，OA 会话注入）；
+# 均未传时记「系统」，不再用固定人名兜底（历史遗留的固定账号会把审计冒记到个人头上）。
+DEFAULT_OPERATOR = "系统"
 
 # 三位种子超级管理员：只有他们能新增/删除管理员；新增的管理员均为普通管理员。
 SUPER_ADMINS = ("王辉", "刘春敏", "崔世阳")

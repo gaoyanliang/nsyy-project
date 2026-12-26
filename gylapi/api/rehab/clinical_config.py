@@ -116,12 +116,6 @@ COMPARABLE_FIELD_TYPES = frozenset({"number", "score", "computed"})
 DIRECTION_HIGHER = "higher_better"   # 分数越高越好（功能/认知）
 DIRECTION_LOWER = "lower_better"     # 分数越低越好（症状/严重程度）
 DIRECTION_NEUTRAL = "neutral"        # 未配置或方向不适用
-VALID_DIRECTIONS = frozenset({DIRECTION_HIGHER, DIRECTION_LOWER, DIRECTION_NEUTRAL})
-DIRECTION_LABELS = MappingProxyType({
-    DIRECTION_HIGHER: "高分越好",
-    DIRECTION_LOWER: "低分越好",
-    DIRECTION_NEUTRAL: "方向未配置",
-})
 
 # 量表级：单据名包含关键词即命中（不区分大小写）。仅列公认方向明确的量表。
 SHEET_DIRECTION_SEEDS = MappingProxyType({
@@ -153,13 +147,10 @@ FIELD_DIRECTION_SEEDS = MappingProxyType({
 # ---- 响应/审计 action 扩展 ----
 ACTION_ORDER_SYNC = "order_sync"
 ACTION_PLAN_CREATE = "plan_create"
-ACTION_EXECUTION_IMPORT = "execution_import"
-ACTION_EXECUTION_ADD = "execution_add"
 ACTION_ASSESSMENT_CREATE = "assessment_create"
 ACTION_ASSIGNMENT_UPSERT = "assignment_upsert"
 ACTION_SWAP_REQUEST = "swap_request"
 ACTION_SWAP_DECIDE = "swap_decide"
 ACTION_TEMPLATE_PICK = "template_pick"
 ACTION_SIGN_DOCTOR = "sign_doctor"
-ACTION_SIGN_PATIENT = "sign_patient"
 ACTION_TASK_CLOSE = "task_close"

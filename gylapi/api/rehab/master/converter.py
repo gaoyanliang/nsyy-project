@@ -29,7 +29,6 @@ from .schema import (
     FIELD_TEXTAREA,
     SCHEMA_VERSION,
     SHEET_LOG,
-    field_key,
 )
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
@@ -69,7 +68,7 @@ _SHEET_KEYWORDS = (
 
 
 def default_docx_dir() -> Path:
-    return Path(__file__).resolve().parents[1] / "data" / "康复文书2026年12月"
+    return Path(__file__).resolve().parents[1] / "data" / "HIS康复评定单"
 
 
 def list_docx(directory: str | Path | None = None) -> list[str]:
@@ -191,7 +190,7 @@ def _wrap_label_field_pairs(parts: list[dict[str, Any]], prefix: str) -> list[di
         field_index += 1
         out.append({
             "type": FIELD_TEXT,
-            "key": field_key(prefix, label, field_index),
+            "key": f"{prefix}.f{field_index}",
             "label": label,
             "no_label": True,
             "gap": _DEFAULT_GAP_PX,
@@ -237,7 +236,7 @@ def _parts_from_text(text: str, prefix: str) -> list[dict[str, Any]]:
             if index < len(segments) - 1 and len(parts) < _MAX_FIELDS_PER_CELL:
                 parts.append({
                     "type": FIELD_TEXT,
-                    "key": field_key(prefix, "填空", index + 1),
+                    "key": f"{prefix}.f{index + 1}",
                     "label": "填空",
                     "options": [],
                 })
@@ -252,7 +251,7 @@ def _parts_from_text(text: str, prefix: str) -> list[dict[str, Any]]:
         label = text[match.end():end].strip()
         parts.append({
             "type": FIELD_CHECKBOX,
-            "key": field_key(prefix, label or "勾选", len(parts) + 1),
+            "key": f"{prefix}.f{len(parts) + 1}",
             "label": label[:40],
             "options": [],
         })
@@ -467,7 +466,7 @@ def _log_info_parts(text: str, prefix: str, index: int) -> list[dict[str, Any]]:
         out.append({"t": label + "："})
         out.append({
             "type": FIELD_TEXT,
-            "key": field_key(prefix, label, i + 1),
+            "key": f"{prefix}.f{i + 1}",
             "label": label,
             "no_label": True,
             "options": [],
@@ -505,7 +504,7 @@ def _log_header_block(rows: list[dict[str, Any]], cols_mm: list[int], prefix: st
                         {"t": label + "："},
                         {
                             "type": field_type,
-                            "key": field_key(f"{prefix}.info{ri}", label, 1),
+                            "key": f"{prefix}.info{ri}.f1",
                             "label": label,
                             "no_label": True,
                             "options": [],
@@ -576,7 +575,7 @@ def docx_to_log(path: str | Path, sheet_code: str | None = None) -> dict[str, An
         if index == 0 and ("日期" in label or "时间" in label):
             parts = [{
                 "type": FIELD_DATE,
-                "key": field_key(f"{prefix}.row", "日期", 1),
+                "key": f"{prefix}.row.f1",
                 "label": "日期",
                 "no_label": True,
                 "options": [],
@@ -584,7 +583,7 @@ def docx_to_log(path: str | Path, sheet_code: str | None = None) -> dict[str, An
         else:
             parts = [{
                 "type": FIELD_TEXTAREA,
-                "key": field_key(f"{prefix}.row", label, index + 1),
+                "key": f"{prefix}.row.f{index + 1}",
                 "label": label,
                 "no_label": True,
                 "options": [],

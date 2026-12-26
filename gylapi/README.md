@@ -123,8 +123,9 @@ cd /home/gyl/ns_service
 - stdout 与文件统一 JSON（`GYL_LOG_CONSOLE_FORMAT=json` / `GYL_LOG_FILE_FORMAT=json`）；本地 `local` 保持 `text` 便于人眼排查。
 - gunicorn/uvicorn 自身日志（`errorlog="-"` 走 stderr）由 `start_gylapi.sh` 的 `2>&1` 收进 `logs/gylapi-stdout.log`，与业务日志 `gylapi.log` 分离；uvicorn.access 已关闭。**启动时会打一条 `gylapi startup env=... bind=... workers=...`，env 只在这里看，业务日志不再逐行带 env。**
 - **成功请求完全不打访问日志**（gylapi 与 gyl_forward 两侧都不打）；只在 HTTP >=400、业务 `code=50000`、未捕获异常时打一条 WARNING 级 `http_access_failed`，附 `method`/`path`/`status`/`duration_ms`/`params`/`business_code`。流量量、耗时仍由 `gylapi_http_requests_total` / `gylapi_http_request_duration_seconds` 全量统计，不受影响。需要核对成功请求的转发走向时开 `GYL_FORWARD_TRACE=true` 看 `route_decision`。
-- JSON 固定字段只留 `ts`/`level`/`event`：`ts` 为本地时间 `YYYY-MM-DD HH:MM:SS`（原先是 UTC ISO，比北京时间差 8 小时）；`request_id`/`env`/`pid`/`client_ip`/`user_agent` 不再逐行打印（request_id 仍在响应头 `X-Request-Id`）。
-- `GYL_LOG_COMPACT=on`（默认）：省去 `logger`/`service`/`host`/`message` 等固定字段；`WARNING+` 仍保留 `module`/`func`/`line` 便于定位。设 `off` 可恢复全字段。
+- **业务可预期错误不打 ERROR / WARNING**（2026-12-22）：校验失败、归档状态、限流冷却、云签业务码（如 20002 未登录）等前端已有明确反馈的错误，统一抛 `api.legacy.BusinessError`，`respond` 给响应加内部标记头 `x-gyl-expected-failure`（middleware 移除后不暴露给客户端），业务层不打 ERROR、middleware 跳过 `http_access_failed`。真系统异常（DB/网络/配置/未知错误）仍完整记录原因 + 类型 + `location`。缺参（`Missing parameter`）降级为 DEBUG。
+- JSON 固定字段为 `ts`/`level`/`message`（`message` 是错误原因载体，永远输出），`WARNING+` 额外带 `location`（相对路径:行号 函数，一个字段定位源码）。`ts` 为本地时间 `YYYY-MM-DD HH:MM:SS`；`request_id`/`env`/`pid`/`client_ip`/`user_agent`/`event` 不再逐行打印（request_id 仍在响应头 `X-Request-Id`）。
+- `GYL_LOG_COMPACT=on`（默认）：省去 `logger`/`service`/`host` 等固定字段；设 `off` 可恢复全字段。
 - 业务失败指标 `gylapi_business_failure_total{method,route}` 专门统计 HTTP 200 但 `code=50000` 的旧契约失败，用于告警（仅看 HTTP status 无法发现）。
 
 ## 步骤 4：验证

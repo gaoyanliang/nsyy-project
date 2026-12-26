@@ -377,8 +377,11 @@ def test_access_log_business_msg_from_compact_contract(
     assert getattr(access[-1], "business_msg", "") == "操作人「admin」不是康复管理员"
 
 
-def test_scs_public_error_log_includes_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    """_public_error 的错误日志必须带 path=，且对前端文案无影响。"""
+def test_scs_public_error_business_silent_system_logged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """_public_error：业务可预期错误不打 ERROR；真系统异常照打（带 path + 原因）。"""
+    from gylapi.api.legacy import BusinessError
     from gylapi.api.shift_change import router as scs_router
 
     messages: list[str] = []
@@ -390,11 +393,49 @@ def test_scs_public_error_log_includes_path(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(scs_router, "logger", _CaptureLogger())
     monkeypatch.setattr(scs_router, "get_current_path", lambda: "/scs/shift_data")
 
-    public = scs_router._public_error(Exception("患者 张三 信息未完善"))
+    # 业务可预期错误：文案仍回前端，但不打 ERROR 刷屏。
+    public = scs_router._public_error(BusinessError("患者 张三 信息未完善"))
     assert public == "患者信息未完善，请完善患者信息后再进行签名"
+    assert messages == [], "业务可预期错误不应打 ERROR"
+
+    # 真系统异常：完整记录，含 path 与报错原因，便于定位。
+    public = scs_router._public_error(RuntimeError("DB connection lost"))
+    assert public == "DB connection lost"
     assert len(messages) == 1
     assert "path=/scs/shift_data" in messages[0]
     assert "scs_request_failed" in messages[0]
+    assert "DB connection lost" in messages[0]
+
+
+def test_expected_business_failure_skips_access_log_and_hides_header(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """带 expected 标记的 code=50000：不打 http_access_failed，且内部头不暴露给前端。"""
+    from fastapi import FastAPI
+    from fastapi.responses import JSONResponse
+
+    from gylapi.middleware import RequestContextMiddleware
+
+    app = FastAPI()
+
+    @app.get("/scs/expected-fail")
+    def expected_fail() -> JSONResponse:
+        return JSONResponse(
+            status_code=200,
+            content={"code": 50000, "res": "上一班未归档，请先归档"},
+            headers={"x-gyl-expected-failure": "1"},
+        )
+
+    app.add_middleware(RequestContextMiddleware)
+
+    with caplog.at_level(logging.WARNING, logger="gylapi.access"):
+        resp = TestClient(app).get("/scs/expected-fail")
+
+    assert resp.status_code == 200
+    assert resp.json()["code"] == 50000
+    assert "x-gyl-expected-failure" not in resp.headers, "内部标记头不应暴露给客户端"
+    access = [r for r in caplog.records if getattr(r, "event", "") == "http_access_failed"]
+    assert access == [], "业务可预期错误不应打失败访问日志"
 
 
 # ---------- 多 worker 指标聚合 ----------
@@ -617,3 +658,51 @@ def test_metrics_metadata_served_from_same_origin() -> None:
         "unit": "次",
         "module": "test",
     }
+
+
+def test_rehab_handle_preserves_real_error_reason(caplog: pytest.LogCaptureFixture) -> None:
+    """康复统一异常出口：业务/签名/DB/未预期失败的响应与日志都保留真实原因。"""
+    import logging
+
+    from gylapi.api.rehab.common import _handle
+    from gylapi.api.rehab.record.store import ClinicalError
+    from gylapi.common.global_tools import SignError
+    from gylapi.core.db import DatabaseError
+
+    cases = [
+        ClinicalError("缺少签名人身份"),
+        SignError("签名上传失败: 404"),
+        DatabaseError("not all arguments converted during string formatting"),
+        RuntimeError("unexpected boom"),
+        OSError("bad zip"),
+    ]
+    import json
+
+    from gylapi.core.db import DatabaseError
+
+    # 业务/签名/IO 类异常：响应与日志都保留真实原因；
+    # 数据库与未预期异常：日志保留真实原因，响应脱敏为可读文案 + request_id。
+    # OSError 属于 docx 损坏的业务提示，仍原样透出；只有 DatabaseError/RuntimeError 脱敏
+    business_cases = [exc for exc in cases if not isinstance(exc, (DatabaseError, RuntimeError))]
+    with caplog.at_level(logging.WARNING, logger="gylapi.rehab.common"):
+        for exc in business_cases:
+            body = json.loads(_handle(exc).body)
+            assert body["code"] == 50000
+            assert str(exc) in body["res"], f"响应文案丢失真实原因: {exc}"
+    for exc in business_cases:
+        assert any(str(exc) in r.getMessage() for r in caplog.records), (
+            f"日志丢失真实原因: {exc}"
+        )
+    caplog.clear()  # 仅清业务轮日志，下面重跑系统异常轮
+    with caplog.at_level(logging.WARNING, logger="gylapi.rehab.common"):
+        for exc in cases:
+            if type(exc) in (DatabaseError, RuntimeError):
+                body = json.loads(_handle(exc).body)
+                assert body["code"] == 50000
+                assert "请求号" in body["res"]
+                assert str(exc) not in body["res"], f"系统异常不应把内部细节返给前端: {exc}"
+    for exc in cases:
+        if type(exc) in (DatabaseError, RuntimeError):
+            assert any(str(exc) in r.getMessage() for r in caplog.records), (
+                f"日志丢失真实原因: {exc}"
+            )

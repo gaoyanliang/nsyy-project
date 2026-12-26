@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 import re
 import time
@@ -18,8 +19,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-from fastapi import APIRouter, Response
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi import APIRouter, Request, Response
+from fastapi.responses import FileResponse, JSONResponse
 
 from .core.metrics import metric_metadata
 
@@ -209,33 +210,8 @@ _REHAB_NAV_CSS = (
     "</style>"
 )
 
-# 康复系统统一分页工具：独立 JS 文件 + 共享样式，注入到所有康复页面 <head>。
-# 网页每页 15 条、手机（<=640px）10 条，支持翻页。样式按语义类 rp-*，不污染业务 CSS。
-_REHAB_PAGER_CSS = (
-    '<style id="rehab-pager-css">'
-    '.rp-pager{display:flex;align-items:center;gap:4px;flex-wrap:wrap;justify-content:flex-end;'
-    'margin-top:8px;font-size:12px;color:#606266}'
-    '.rp-btn{min-width:30px;height:28px;padding:0 9px;border:1px solid #dcdfe6;background:#fff;'
-    'color:#606266;border-radius:4px;cursor:pointer;font-size:12px;transition:border-color .15s,color .15s}'
-    '.rp-btn:hover:not(:disabled){border-color:#1890ff;color:#1890ff}'
-    '.rp-btn:disabled{opacity:.45;cursor:not-allowed}'
-    '.rp-btn.rp-cur{border-color:#1890ff;color:#1890ff;font-weight:600;background:#e8f4ff}'
-    '.rp-gap{padding:0 2px;color:#909399}'
-    '.rp-info{margin-left:6px;color:#909399}'
-    '.rp-jump{margin-left:6px;white-space:nowrap}'
-    '.rp-input{width:52px;height:28px;padding:0 6px;border:1px solid #dcdfe6;border-radius:4px;'
-    'font-size:12px;color:#606266;outline:none}'
-    '.rp-input:focus{border-color:#1890ff}'
-    '.rp-size{height:28px;padding:0 6px;border:1px solid #dcdfe6;border-radius:4px;'
-    'font-size:12px;color:#606266;background:#fff;outline:none;cursor:pointer}'
-    '.rp-size:focus{border-color:#1890ff}'
-    '@media(max-width:640px){.rp-pager{justify-content:center}.rp-info,.rp-jump{font-size:11px}}'
-    '@media(prefers-reduced-motion:reduce){.rp-btn{transition:none}}'
-    '</style>'
-)
-# 统一注入：自定义弹框组件（替代浏览器 confirm/alert/prompt）+ 分页工具。
-_REHAB_PAGER_TAG = ('<script src="/rehab-dialog.js"></script>\n'
-                    '<script src="/rehab-pager.js"></script>\n' + _REHAB_PAGER_CSS)
+# 康复系统统一分页工具：独立 JS + 与 OA 前端同源的 CSS 文件。
+# 网页每页 15 条、手机（<=640px）10 条；样式由 build-assets.js 从 new-oa 同步，避免双份漂移。
 
 # 匹配新页面现有跨页导航块（整块替换）；各页均为 <nav class="nav">…</nav> 单块。
 _RC_NAV_RE = re.compile(r'<nav\s+class="nav"[^>]*>.*?</nav\s*>', re.DOTALL)
@@ -295,7 +271,6 @@ _ADMIN_MODE_INJECT = (
     '});'
     '</script>'
 )
-_FORMS_MODE_CSS = _ADMIN_MODE_INJECT  # 兼容旧调用名
 _HISTORY_MODE_INJECT = (
     '<style id="rc-history-mode">'
     '.tabs{display:none!important}'
@@ -320,7 +295,17 @@ def _inject_forms_mode(html: str, mode: str) -> str:
     return frag + html
 
 
-def _rehab_page(filename: str, current_path: str, forms_mode: str | None = None) -> Response:
+def _cached_response(request: Request, content: bytes, media_type: str) -> Response:
+    """静态资源协商缓存：内容变化时 ETag 变化，未变化返回 304，避免重复传输大脚本。"""
+    etag = '"' + hashlib.sha256(content).hexdigest() + '"'
+    headers = {"ETag": etag, "Cache-Control": "no-cache"}
+    if etag in {item.strip() for item in str(request.headers.get("if-none-match") or "").split(",")}:
+        return Response(status_code=304, headers=headers)
+    return Response(content=content, media_type=media_type, headers=headers)
+
+
+def _rehab_page(request: Request, filename: str, current_path: str,
+                forms_mode: str | None = None) -> Response:
     """统一康复页面入口：注入导航后返回 HTML。forms_mode 仅用于 rehab-forms.html。"""
     raw = _load_rehab_html(filename)
     if raw is None:
@@ -332,76 +317,82 @@ def _rehab_page(filename: str, current_path: str, forms_mode: str | None = None)
     if forms_mode:
         raw = _inject_forms_mode(raw, forms_mode)
     raw = _inject_rehab_nav(raw, current_path)
-    # 统一分页工具：所有康复页面可用（网页15/手机10）。
+    # 统一分页工具：所有康复页面可用（网页15/手机10），CSS 与 OA 前端共用单一来源。
     if "</head>" in raw:
-        raw = raw.replace("</head>", _REHAB_PAGER_TAG + "\n</head>", 1)
-    return HTMLResponse(content=raw)
+        pager_css = _load_rehab_html("rehab-pager.css") or ""
+        pager_tag = (
+            '<script src="/rehab-dialog.js"></script>\n'
+            '<script src="/rehab-pager.js"></script>\n'
+            '<style id="rehab-pager-css">' + pager_css + '</style>'
+        )
+        raw = raw.replace("</head>", pager_tag + "\n</head>", 1)
+    return _cached_response(request, raw.encode("utf-8"), "text/html; charset=utf-8")
 
 
 @router.get("/rehab-pager.js", include_in_schema=False)
-async def rehab_pager_js() -> Response:
-    """康复系统统一分页工具脚本（浏览器缓存按文件自动处理）。"""
+async def rehab_pager_js(request: Request) -> Response:
+    """康复系统统一分页工具脚本（ETag 协商缓存）。"""
     path = _REHAB_STATIC_DIR / "rehab-pager.js"
     if not path.is_file():
         return Response(content="", status_code=404)
-    return FileResponse(path, media_type="application/javascript; charset=utf-8")
+    return _cached_response(request, path.read_bytes(), "application/javascript; charset=utf-8")
 
 
 @router.get("/rehab-dialog.js", include_in_schema=False)
-async def rehab_dialog_js() -> Response:
-    """康复系统统一自定义弹框组件（替代浏览器原生 confirm/alert/prompt）。"""
+async def rehab_dialog_js(request: Request) -> Response:
+    """康复系统统一自定义弹框组件（ETag 协商缓存）。"""
     path = _REHAB_STATIC_DIR / "rehab-dialog.js"
     if not path.is_file():
         return Response(content="", status_code=404)
-    return FileResponse(path, media_type="application/javascript; charset=utf-8")
+    return _cached_response(request, path.read_bytes(), "application/javascript; charset=utf-8")
 
 
 @router.get("/rehab-board", include_in_schema=False)
-async def rehab_board() -> Response:
+async def rehab_board(request: Request) -> Response:
     """康复排班页面：自包含 HTML，按日期区间查询 /rehab/* 接口。"""
-    return _rehab_page("rehab-schedule.html", "/rehab-board")
+    return _rehab_page(request, "rehab-schedule.html", "/rehab-board")
 
 
 @router.get("/rehab-forms-board", include_in_schema=False)
-async def rehab_forms_board() -> Response:
+async def rehab_forms_board(request: Request) -> Response:
     """旧地址兼容：等同康复主数据，默认进入模板/主数据视图，导航高亮到康复主数据。"""
-    return _rehab_page("rehab-forms.html", "/rehab-forms-board", forms_mode="admin")
+    return _rehab_page(request, "rehab-forms.html", "/rehab-forms-board", forms_mode="admin")
 
 
 @router.get("/rehab-patient-history", include_in_schema=False)
-async def rehab_patient_history() -> Response:
+async def rehab_patient_history(request: Request) -> Response:
     """康复记录：历史患者记录与内嵌评估对比，不再包含模板编辑入口。"""
-    return _rehab_page("rehab-forms.html", "/rehab-patient-history", forms_mode="history")
+    return _rehab_page(request, "rehab-forms.html", "/rehab-patient-history", forms_mode="history")
 
 
 @router.get("/rehab-clinical-workbench", include_in_schema=False)
-async def rehab_clinical_workbench() -> Response:
+async def rehab_clinical_workbench(request: Request) -> Response:
     """康复工单（合并页）：治疗视图 + 评估视图，页内 Tab 切换，移动端自适应。"""
-    return _rehab_page("rehab-clinical-workbench.html", "/rehab-clinical-workbench")
+    return _rehab_page(request, "rehab-clinical-workbench.html", "/rehab-clinical-workbench")
 
 
 @router.get("/rehab-therapist", include_in_schema=False)
-async def rehab_therapist() -> Response:
+async def rehab_therapist(request: Request) -> Response:
     """旧地址兼容：指向康复工单，默认进入治疗视图。"""
-    return _rehab_page("rehab-clinical-workbench.html", "/rehab-therapist")
+    return _rehab_page(request, "rehab-clinical-workbench.html", "/rehab-therapist")
 
 
 @router.get("/rehab-assessor", include_in_schema=False)
-async def rehab_assessor() -> Response:
+async def rehab_assessor(request: Request) -> Response:
     """旧地址兼容：指向康复工单，默认进入评估视图。"""
-    return _rehab_page("rehab-clinical-workbench.html", "/rehab-assessor")
+    return _rehab_page(request, "rehab-clinical-workbench.html", "/rehab-assessor")
 
 
 @router.get("/rehab-clinical-admin", include_in_schema=False)
-async def rehab_clinical_admin() -> Response:
+async def rehab_clinical_admin(request: Request) -> Response:
     """康复主数据：业务主数据与模板设计/填单/模板列表在同一页面内 Tab 切换。"""
-    return _rehab_page("rehab-forms.html", "/rehab-clinical-admin", forms_mode="admin")
+    return _rehab_page(request, "rehab-forms.html", "/rehab-clinical-admin", forms_mode="admin")
 
 
 @router.get("/rehab-comparison", include_in_schema=False)
-async def rehab_comparison() -> Response:
+async def rehab_comparison(request: Request) -> Response:
     """历次评估对比页：同一患者跨住院的量表分数趋势（R17）。"""
-    return _rehab_page("rehab-comparison.html", "/rehab-comparison")
+    return _rehab_page(request, "rehab-comparison.html", "/rehab-comparison")
 
 
 # 单条单据只读视图：供「历次评估对比」的单据并排视图用 iframe 加载。
@@ -427,9 +418,9 @@ def _inject_record_view(html: str) -> str:
 
 
 @router.get("/rehab-form-view", include_in_schema=False)
-async def rehab_form_view() -> Response:
+async def rehab_form_view(request: Request) -> Response:
     """单条单据只读渲染页：iframe 内按 view_record 原样展示一张评定单。不注入跨页导航。"""
     raw = _load_rehab_html("rehab-forms.html")
     if raw is None:
         return Response(content="rehab-forms.html not found\n", status_code=404, media_type="text/plain; charset=utf-8")
-    return HTMLResponse(content=_inject_record_view(raw))
+    return _cached_response(request, _inject_record_view(raw).encode("utf-8"), "text/html; charset=utf-8")

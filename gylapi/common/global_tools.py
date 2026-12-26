@@ -502,13 +502,17 @@ def fetch_yun_sign_img(user_id: str) -> str:
         response.raise_for_status()
         resp_data = response.json()
         if resp_data.get("ret", "") != "success":
-            raise SignError("云签服务返回业务错误")
+            ret = resp_data.get("ret", "")
+            msg = unquote(str(resp_data.get("msg") or ""))
+            reason = f"云签服务返回业务错误: ret={ret}, msg={msg}" if msg else f"云签服务返回业务错误: ret={ret}"
+            logger.error("fetch_yun_sign_img_business_error reason=%s", reason)
+            raise SignError(reason)
         return unquote(resp_data.get("data", {}).get("scaleSeal", ""))
     except SignError:
         raise
     except Exception as exc:  # noqa: BLE001
-        logger.error("获取云签图片失败: %s", type(exc).__name__)
-        raise SignError("获取云签图片失败（详情见服务端日志）") from exc
+        logger.error("获取云签图片失败: %s: %s", type(exc).__name__, exc)
+        raise SignError(f"获取云签图片失败: {type(exc).__name__}: {exc}") from exc
 
 
 # 签名服务重试：对齐老系统的 3 次尝试 + 指数退避。

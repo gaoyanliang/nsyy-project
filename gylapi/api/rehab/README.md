@@ -174,7 +174,7 @@ python -m gylapi.api.rehab.schedule.sync_calendar --fetch --years 2027 --write
    - **整段/整块复制（通用）**：「操作」栏可逆序切换「按阶段段名 / 按表格块」。复制统一管线 `源片段 → 深拷贝 → 克隆时重生成全部字段 key（并显示条件/计算/HIS 引用同步改写）→ 追加到目标`，**保留目标原有内容**，可撤销。段名自由：面板可增删段名、点段名改名（同步所有块）、单元格属性「所属段名」可给任意块指定中文段名，留空=表头/公共块不参与段复制。字段 key 在克隆阶段一次性重建（借鉴 BlockNote/Plate/ProseMirror），避免"重复节点出现在原件之前"时误改原 key。**选择可见 + 按行复制**：画布每个块包 `.canvas-block[data-canvas-block]`，选中源/目标后加 `copy-src`（蓝实线+角标）/`copy-dst`（绿虚线+角标）并滚动定位，阶段模式整段高亮；「按表格块」模式列出源块全部行供勾选（默认全选、全选/清空），选中行对应 `td` 加 `copy-src-row` 淡蓝底，`doBlockCopy()` 只复制选中行、重映射行号后再走 key 重建管线，空选拒绝复制；面板内附「阶段/表格块」定义说明。**生命周期**：`copyHighlightOn` 仅在选择复制参数时开启，点画布/侧栏、切 tab、完成复制、载入、撤销/重做、预览、Escape 均清除；`qbSuspended` 在焦点转侧栏时挂起单元格快捷条，滚动/resize/重绘不复活，点画布恢复。**点空白取消选中**：canvas click 未命中 `td` 时调 `clearCellSelection()`，清空 `state.selected`/multi/partMulti，行工具条（↑↓✕）、快捷条、复制高亮一并收起，点单元格可立即重新选中。
 3. 「保存草稿」生成新 version →「预览」打开 A4 纵向纸张视图（210×297mm、按模板页边距渲染，所见即打印）→「发布版本」。发布后「在线填单」页可新建/查询会话、选已发布单据填写、保存、提交、打印。多阶段评估单用「填写阶段」切换初期/中期/末期：每次只编辑当前段，已填阶段读回后与新阶段合并保存，打印时三个段同页呈现。**简单记录单**：导入「表头 + 空白记录行」的 docx（如 10 器械训练评定记录表）时自动识别为记录单，生成模板后直接载入设计器校对，不再跳到填单页；填单页下拉按「记录单 / 评估单」分组，点「新增今日记录」按日期追加行；默认 3 行只是初次加载的空白行，点任意行「删」会删除该行并前移后续数据，可删到 0 行，行数为 0 时仍可重新新增；打印与历史预览显示当时全部记录行。基本信息按 docx 原始空格拆成独立字段（科室/姓名/性别/年龄/住院号单行框，诊断/主要问题多行框），编辑态带边框便于识别，预览/打印保留 Word 下划线；旧结构重新导入同一 docx 即更新。**记录单纳入模板列表统一管理**：列表带「记录单」badge、创建/编辑时间，可软删除/恢复/改名备注；「载入编辑」进设计器改字段（识别 `kind=log` 后保存按钮变「保存新版本」、隐藏发布按钮、禁用会刷版本的后端定时自动保存），保存走 `/rehab/forms/log/structure` 新建发布版本。设计器工具栏「编辑记录列」或点击下方记录表列名可打开结构弹窗，改上方字段名/类型、增删字段，改记录列名、增删列（首列日期不可删），先应用到设计稿，再点「保存新版本」；填单页另有同名快捷弹窗直接保存为新发布版本。新单据用新结构、历史单子按原版本渲染；字段 key 恒定所以改名称不丢值，docx 重新导入也不会覆盖自定义版本。**模板复制**：列表每行「复制」（评估单/记录单均可，已删除行除外）经 `POST /rehab/forms/template/copy`（管理员 + confirm）生成独立新单据：新 `sheet_code`（原前缀 + `_cp` 随机码）、字段 key 及 `show_if/computed/bind` 引用前缀同步替换、名称加「（副本）」、v1 草稿待编辑发布，原模板及历史不变。
 4. 命令：`GET /rehab/forms/bootstrap`、`GET /rehab/forms/import/list`、`POST /rehab/forms/import`、`POST /rehab/forms/log/import`、`POST /rehab/forms/log/structure`、`POST /rehab/forms/template/save|publish`、`GET /rehab/forms/session|record`、`POST /rehab/forms/session/create`、`POST /rehab/forms/record/save|submit`。写接口均需 `confirm=true`；模板导入/保存/发布/记录单生成需管理员，填单保存只需操作人非空。
-5. docx 目录默认 `gylapi/api/rehab/data/康复文书2026年12月`，可用 `GYL_REHAB_FORMS_DOCX_DIR` 覆盖；导入只允许该目录下的 `.docx` 文件名，不接受路径。
+5. docx 目录默认 `gylapi/api/rehab/data/HIS康复评定单`，可用 `GYL_REHAB_FORMS_DOCX_DIR` 覆盖；导入只允许该目录下的 `.docx` 文件名，不接受路径。
 
 ### 统计报表（方案已记录，未实现）
 
@@ -195,3 +195,11 @@ python -m gylapi.api.rehab.schedule.sync_calendar --fetch --years 2027 --write
 - `gylapi/tests/test_rehab_forms.py` 37 例：flag/路由/同步/无模块级可变状态/SQL 参数化、schema 校验、真实 docx 拆单与合并单元格还原、简单记录单识别与基本信息字段拆分、幂等保存、结构自定义升版与重新导入不覆盖。全套 `pytest gylapi -q` 308 passed、compileall OK、前端 `node --check` OK；`/tmp/rehab_log_smoke.js` 17 项、`/tmp/rehab_log_info_smoke.js` 12 项记录单冒烟、`/tmp/rehab_log_struct_smoke.js` 22 项结构编辑冒烟、`/tmp/rehab_preview_chrome_smoke.js` 7 项预览浮层冒烟 PASS。
 - 本地库已执行建表脚本，并演练「草稿→发布→会话→填单→提交」全流程；另用真实神经康复草稿演练多阶段填写，初期与末期值在同一条记录中合并保留，演练数据已清理。
 - 已存在的旧模板不会自动合并阶段/应用新样式：需在模板设计页重新导入 docx 后保存发布新版本；历史填写记录仍按旧 `form_version` 渲染。
+
+## 页面文案约定（2026-12-24）
+
+- **页面显示内容尽可能是中文**：前端表格/弹窗/提示里的枚举值不要直接显示英文代码，统一用中文映射渲染。
+  已有映射：待办状态/类型（`TASK_STATUS_NAME`/`TASK_TYPE_NAME`）、计划状态（`PLAN_STATUS_NAME`）、
+  岗位（`ROLE`）、分配来源（`SOURCE_NAME`）、时段（AM=上午 / PM=下午）。
+- 新增/修改枚举时同步补中文映射；未命中时回退原值但需尽快补齐。
+- 后端日志同样以中文为主，关键错误带 `模块.函数` 位置。

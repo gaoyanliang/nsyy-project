@@ -59,6 +59,10 @@ _METRICS_ENABLED = is_available()
 # 避免大响应体（列表/导出）被整体缓存进内存。
 _CODE_PARSE_LIMIT = 4 * 1024
 _CODE_FAIL = 50000  # 与 api.legacy.CODE_FAIL 一致；此处避免 core 依赖 api 层
+# 业务可预期错误的内部标记头（与 api.legacy.EXPECTED_FAILURE_HEADER 一致）。
+# 带此头的 code=50000 响应表示前端已有明确反馈，跳过 http_access_failed；
+# 该头在 send_wrapper 里从对外响应移除，不暴露给客户端。
+_EXPECTED_FAILURE_HEADER = b"x-gyl-expected-failure"
 
 
 def _is_business_failure(body: bytes) -> bool:
@@ -191,6 +195,7 @@ class RequestContextMiddleware:
         status_code = 500
         response_started = False
         had_exception = False
+        expected_failure = False  # 业务可预期错误：前端已有反馈，跳过失败访问日志
 
         # 旁路记录请求体：只在开关打开且 body 未超阈值时缓存分片，
         # 转发给下游的 message 原样返回，不改变 FastAPI 对 body 的消费语义。
@@ -210,14 +215,19 @@ class RequestContextMiddleware:
             return message
 
         async def send_wrapper(message: MutableMapping[str, Any]) -> None:
-            nonlocal status_code, response_started
+            nonlocal status_code, response_started, expected_failure
             if message["type"] == "http.response.start":
                 status_code = int(message["status"])
                 response_started = True
+                raw_headers = message.get("headers", [])
+                # 业务可预期错误带内部标记头：记录后从对外响应移除，前端看不到。
+                expected_failure = any(
+                    key.lower() == _EXPECTED_FAILURE_HEADER for key, _ in raw_headers
+                )
                 message_headers = [
                     (key, value)
-                    for key, value in message.get("headers", [])
-                    if key.lower() != b"x-request-id"
+                    for key, value in raw_headers
+                    if key.lower() not in (b"x-request-id", _EXPECTED_FAILURE_HEADER)
                 ]
                 message_headers.append((b"x-request-id", request_id.encode("latin-1")))
                 message["headers"] = message_headers
@@ -277,10 +287,16 @@ class RequestContextMiddleware:
                 )
             # 只在异常请求时打访问日志（HTTP >=400 / 业务 code=50000 / 未捕获异常），
             # 成功请求完全静默，避免正常流量淹没问题；指标统计不受影响。
+            # 业务可预期错误（expected 标记）前端已有明确反馈，跳过 WARNING，
+            # 否则同一失败会在业务层与访问日志各打一条，淹没真故障。
             # 字段只留排障必要项：client_ip/user_agent/request_id/env/pid 不再打印。
             business_failed = _is_business_failure(bytes(response_prefix))
             failed = had_exception or status_code >= 400 or business_failed
-            if failed and not is_ignored_probe_path(scope.get("path", "")):
+            if (
+                failed
+                and not expected_failure
+                and not is_ignored_probe_path(scope.get("path", ""))
+            ):
                 access_extra: dict[str, Any] = {
                     "event": "http_access_failed",
                     "method": scope.get("method", ""),

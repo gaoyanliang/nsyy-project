@@ -43,6 +43,13 @@ _CREDIT_COLUMNS = (
 _LOG_COLUMNS = (
     "op_time, operator, action, target_type, target_key, summary, before_value, after_value"
 )
+# 周视图人员纵列所需字段（compact 模式剔除入职/离职/年假额度等编辑页字段）
+_WEEK_STAFF_FIELDS = frozenset({
+    "staff_id", "dept_code", "dept_name", "staff_name", "his_account", "role",
+    "primary_staff_id", "roles", "staff_ids",
+})
+# 周视图排班格所需字段（compact 模式剔除 role/time_range/holiday_name/credit_key）
+_WEEK_ROW_COLUMNS = "r.cal_date, r.slot, r.staff_id, r.slot_type, r.source"
 
 # 审计日志的中文动作名；前端只做兜底映射，统一由后端给出避免两处口径漂移。
 _LOG_ACTION_LABELS = MappingProxyType({
@@ -164,6 +171,50 @@ class RehabStore:
             tuple(params),
         )
 
+    def duty_staff(
+        self, cal_date: Any, slot: str, *, role: str | None = None,
+        dept_code: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """某一日某一时段当班人员：排班 slot_type in (admin, duty)（调休/年假不算当班）。
+
+        治疗师按排班过滤；**评估师不排班**（排班表无 assessor 行），按在册评估师返回，
+        保证「分配评估师」可选到人。返回带岗位身份（role）与班次类型（slot_type）。
+        """
+        date_text = parse_date(cal_date, "cal_date").isoformat()
+        slot_code = str(slot or "").strip().upper()
+        if slot_code not in cfg.SLOTS:
+            raise ValueError("时段只能是 AM 或 PM")
+        if str(role or "") == cfg.ROLE_ASSESSOR:
+            where = ["s.role = %s"]
+            params: list[Any] = [cfg.ROLE_ASSESSOR]
+            if dept_code:
+                where.append("s.dept_code = %s")
+                params.append(str(dept_code))
+            return self._db.query_all(
+                "SELECT s.staff_id, s.staff_name, s.role, s.dept_code, s.dept_name, "
+                "'assessor' AS slot_type, '' AS time_range FROM rehab_staff s "
+                "WHERE " + " AND ".join(where) + " ORDER BY s.dept_code, s.staff_name",
+                tuple(params),
+            )
+        where = [
+            "r.cal_date = %s", "r.slot = %s",
+            "r.slot_type IN ('" + cfg.SLOT_TYPE_ADMIN + "','" + cfg.SLOT_TYPE_DUTY + "')",
+        ]
+        params = [date_text, slot_code]
+        if role:
+            where.append("s.role = %s")
+            params.append(str(role))
+        if dept_code:
+            where.append("r.dept_code = %s")
+            params.append(str(dept_code))
+        return self._db.query_all(
+            "SELECT r.staff_id, s.staff_name, s.role, s.dept_code, s.dept_name, "
+            "r.slot_type, r.time_range FROM rehab_schedule r "
+            "JOIN rehab_staff s ON s.staff_id = r.staff_id "
+            "WHERE " + " AND ".join(where) + " ORDER BY s.dept_code, s.staff_name",
+            tuple(params),
+        )
+
     def week_board(
         self,
         start_date: Any,
@@ -173,12 +224,34 @@ class RehabStore:
         role: str | None = None,
         name: str | None = None,
         staff_limit: int = 300,
+        compact: bool = False,
     ) -> dict[str, Any]:
         """按周返回「人员纵列 × 7 天 × AM/PM 横列」所需的三份原始数据。"""
-        staff_rows = self.list_staff(
-            dept_code=dept_code, role=role, name=name, limit=staff_limit
+        # 同人合并显示：同科室同姓名多条档案（兼岗）合并为**一行**，roles 列多个身份，
+        # 岗位过滤按「任一身份命中」判断；排班只落在主档案（staff_id 最小）上。
+        raw_staff = self.list_staff(dept_code=dept_code, name=name, limit=staff_limit)
+        groups: dict[str, list[dict[str, Any]]] = {}
+        for row in raw_staff:
+            pkey = f"{row.get('dept_code') or ''}|{row.get('staff_name') or ''}"
+            groups.setdefault(pkey, []).append(row)
+        staff_rows: list[dict[str, Any]] = []
+        role_need = str(role or "").strip()
+        for pkey, members in groups.items():
+            members.sort(key=lambda r: int(r["staff_id"]))
+            roles = [str(m.get("role") or "") for m in members]
+            if role_need and role_need not in roles:
+                continue
+            main = members[0]
+            merged = dict(main)
+            merged["primary_staff_id"] = int(main["staff_id"])
+            merged["roles"] = roles
+            merged["staff_ids"] = [int(m["staff_id"]) for m in members]
+            if compact:
+                merged = {k: v for k, v in merged.items() if k in _WEEK_STAFF_FIELDS}
+            staff_rows.append(merged)
+        staff_ids = tuple(
+            sid for row in staff_rows for sid in row.get("staff_ids") or [int(row["staff_id"])]
         )
-        staff_ids = tuple(int(row["staff_id"]) for row in staff_rows)
         start = parse_date(start_date, "start_date")
         end = parse_date(end_date, "end_date")
         days: list[str] = []
@@ -195,21 +268,45 @@ class RehabStore:
         for offset in range(0, len(staff_ids), 500):
             chunk = staff_ids[offset:offset + 500]
             placeholders = ", ".join(["%s"] * len(chunk))
+            cols = _WEEK_ROW_COLUMNS if compact else (
+                "r.cal_date, r.slot, r.staff_id, r.role, r.slot_type, "
+                "r.time_range, r.holiday_name, r.credit_key, r.source"
+            )
             collected.extend(self._db.query_all(
-                "SELECT r.cal_date, r.slot, r.staff_id, r.role, r.slot_type, "
-                "r.time_range, r.holiday_name, r.credit_key, r.source "
-                "FROM rehab_schedule r WHERE r.cal_date BETWEEN %s AND %s "
+                f"SELECT {cols} FROM rehab_schedule r WHERE r.cal_date BETWEEN %s AND %s "
                 f"AND r.staff_id IN ({placeholders}) ORDER BY r.staff_id, r.cal_date, r.slot",
                 (start.isoformat(), end.isoformat(), *chunk),
             ))
         return {"staff": staff_rows, "days": days, "slots": list(cfg.SLOTS),
                 "rows": collected, "exceptions": exceptions}
 
-    def list_credits(self, staff_id: int | None = None, limit: int = 2000) -> list[dict[str, Any]]:
+    def list_credits(self, staff_id: int | None = None, limit: int = 2000,
+                     summary: bool = False) -> list[dict[str, Any]]:
         """调休台账；附 source_date 对应的节假日名（来源值班日），仅节假日来源有值。
 
         节假日名的权威源是 rehab_calendar，查询时关联补齐，不冗余存储、无需回填。
+        summary=True 时按人聚合，供排班首屏统计与值班调休表使用（明细按需再查）。
         """
+        if summary:
+            where = ""
+            agg_params: list[Any] = []
+            if staff_id is not None:
+                where = " WHERE c.staff_id = %s"
+                agg_params.append(int(staff_id))
+            agg_params.append(max(1, min(int(limit), 20000)))
+            return self._db.query_all(
+                "SELECT c.staff_id, c.dept_code, c.role, "
+                "COALESCE(s.dept_name, '') AS dept_name, "
+                "SUM(c.earned_half_days) AS earned_half_days, "
+                "SUM(c.remaining_half_days) AS remaining_half_days, "
+                "SUM(c.earned_half_days - c.remaining_half_days) AS used_half_days, "
+                "SUM(CASE WHEN c.remaining_half_days > 0 THEN 1 ELSE 0 END) AS remaining_rows "
+                "FROM rehab_comp_credit c "
+                "LEFT JOIN rehab_staff s ON s.staff_id = c.staff_id"
+                + where + " GROUP BY c.staff_id, c.dept_code, c.role, s.dept_name "
+                "ORDER BY c.staff_id LIMIT %s",
+                tuple(agg_params),
+            )
         params: list[Any] = [cfg.DAY_HOLIDAY]
         where = ""
         if staff_id is not None:
@@ -225,10 +322,6 @@ class RehabStore:
             + where + " ORDER BY c.staff_id, c.source_date LIMIT %s",
             tuple(params),
         )
-
-    def list_batches(self) -> list[dict[str, Any]]:
-        """兼容旧页面：批次功能已移除，返回空列表。"""
-        return []
 
     def list_change_logs(
         self,
@@ -410,7 +503,7 @@ class RehabStore:
     # ---- 写 ----
 
     def import_staff(self, rows: Iterable[Mapping[str, Any]], *,
-                     operator: str = cfg.DEFAULT_OPERATOR) -> int:
+                     operator: str = "") -> int:
         """导入/更新人员档案；同名同岗同科室视为同一人。"""
         items = list(rows)
         params = [
@@ -455,7 +548,7 @@ class RehabStore:
         self,
         staff_id: int,
         *,
-        operator: str = cfg.DEFAULT_OPERATOR,
+        operator: str = "",
         staff_name: str | None = None,
         his_account: str | None = None,
         dept_code: str | None = None,
@@ -527,7 +620,7 @@ class RehabStore:
         return int(affected or 0) > 0
 
     def delete_staff(self, staff_id: int, *,
-                     operator: str = cfg.DEFAULT_OPERATOR) -> bool:
+                     operator: str = "") -> bool:
         """删除人员档案及其排班/调休（人工确认后调用）。"""
         sid = int(staff_id)
         with self._db.transaction() as cur:
@@ -562,7 +655,7 @@ class RehabStore:
             cur.execute(
                 "INSERT INTO rehab_admin (admin_name, his_account, is_super, created_by) "
                 "VALUES (%s, %s, %s, %s)",
-                (name, his, 0, str(operator or cfg.DEFAULT_OPERATOR)[:64]),
+                (name, his, 0, str(operator or "系统")[:64]),
             )
             who = f"{name}（{his}）" if his else name
             self._log_change(
@@ -605,7 +698,7 @@ class RehabStore:
         credit_rows: Iterable[CompCredit],
         calendar_rows: Iterable[Mapping[str, Any]],
         *,
-        operator: str = cfg.DEFAULT_OPERATOR,
+        operator: str = "",
     ) -> dict[str, int]:
         """按日期区间重建排班/调休/例外日历，天然幂等；人工维护行不动。"""
         start_text = parse_date(start, "start_date").isoformat()
@@ -693,7 +786,7 @@ class RehabStore:
         role: str,
         holiday_name: str = "",
         action: str = "upsert",
-        operator: str = cfg.DEFAULT_OPERATOR,
+        operator: str = "",
     ) -> dict[str, Any]:
         """原子修改单个 (日期, 时段, 人员) 单元格，并联动该人当天的调休额度。
 
@@ -797,7 +890,7 @@ class RehabStore:
         self,
         target_start: Any,
         *,
-        operator: str = cfg.DEFAULT_OPERATOR,
+        operator: str = "",
         dept_code: str | None = None,
     ) -> dict[str, Any]:
         """把上一周班表复制到目标周，并按新值班重算调休。
@@ -953,7 +1046,7 @@ class RehabStore:
             f"VALUES ({', '.join(['%s'] * 8)})",
             (
                 datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                str(operator or cfg.DEFAULT_OPERATOR)[:64],
+                str(operator or "系统")[:64],
                 action,
                 target_type,
                 str(target_key)[:128],

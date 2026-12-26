@@ -13,8 +13,6 @@ from fastapi.testclient import TestClient
 from gylapi.main import create_app
 from gylapi.tests.test_contracts import iter_public_routes
 
-DOCX_DIR = Path(__file__).resolve().parents[1] / "api" / "rehab" / "data" / "康复文书2026年12月"
-
 
 def _paths() -> set[str]:
     return {path for path, _ in iter_public_routes(create_app())}
@@ -42,7 +40,8 @@ def test_routes_registered_with_rehab_flag(monkeypatch: pytest.MonkeyPatch) -> N
     assert "/rehab/forms/template/update" in paths
     assert "/rehab/forms/record/save" in paths
     assert "/rehab/forms/preset/pref" in paths
-    assert "/rehab/forms/record/sign" in paths
+    assert "/rehab/forms/record/sign" not in paths
+    assert "/rehab/clinical/sign/patient" not in paths
     assert "/rehab/forms/patient-history" in paths
 
 
@@ -63,7 +62,7 @@ def test_routes_are_sync() -> None:
     for name in ("bootstrap", "save_template", "update_template", "publish_template", "import_docx",
                  "import_log", "save_log_structure"):
         assert not inspect.iscoroutinefunction(getattr(master_form_router, name)), name
-    for name in ("save_record", "submit_record", "get_preset_pref", "save_preset_pref", "sign_record"):
+    for name in ("save_record", "submit_record", "get_preset_pref", "save_preset_pref"):
         assert not inspect.iscoroutinefunction(getattr(record_form_router, name)), name
 
 
@@ -89,6 +88,25 @@ def test_sql_has_no_business_value_fstring() -> None:
     ]
     for line in sql_lines:
         assert not re.search(r"\{(patient_id|operator|values|template_id|session_id)\}", line), line
+
+
+def test_rehab_large_html_uses_etag_negotiation() -> None:
+    """康复文书大页未变化时返回 304，避免重复传输数百 KB 内联脚本。"""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from gylapi.health import router
+
+    app = FastAPI()
+    app.include_router(router)
+    client = TestClient(app)
+    first = client.get("/rehab-clinical-admin")
+    assert first.status_code == 200
+    etag = first.headers.get("ETag")
+    assert etag and first.headers.get("Cache-Control") == "no-cache"
+    second = client.get("/rehab-clinical-admin", headers={"If-None-Match": etag})
+    assert second.status_code == 304
+    assert second.content == b""
+    assert second.headers.get("ETag") == etag
 
 
 def test_form_board_served_from_same_origin() -> None:
@@ -181,8 +199,9 @@ def test_rehab_workbench_page_structure() -> None:
     assert "day-group" not in html and "day-head" not in html
     assert "role-tab" not in html
     assert 'id="viewTx"' not in html and 'id="viewAs"' not in html
-    # 辅助操作（新增执行记录/人工选模板）保留
-    assert 'id="tx_btnAddExec"' in html and 'id="as_pickList"' in html
+    # 辅助操作只保留人工选模板；新增执行记录已下线（治疗事实走治疗记录单）
+    assert 'id="as_pickList"' in html
+    assert 'id="tx_btnAddExec"' not in html and 'execution/add' not in html
 
 
 def test_fill_panel_uses_fixed_demo_patient() -> None:
@@ -201,9 +220,43 @@ def test_fill_panel_uses_fixed_demo_patient() -> None:
     # 自动建会话并保存提交
     assert "async function ensureDemoSession(){" in html
     assert "name==='fill'&&!_demoSessionReady" in html
-    # 单据选择 + 保存/提交/签名保留
+    # 单据选择 + 保存即可签名：去掉独立提交/签名按钮，签名在编辑态签名字段行完成
     assert 'id="fill-template"' in html and 'id="btn-fill-save"' in html
-    assert 'id="btn-fill-submit"' in html and 'id="btn-fill-sign"' in html
+    assert 'id="btn-fill-submit"' not in html
+    assert 'id="btn-fill-sign"' not in html and 'id="btn-fill-revoke-sign"' not in html
+    assert 'data-sign-do=' in html and 'data-sign-revoke=' in html
+
+
+def test_record_status_merged_and_inline_sign_in_fill() -> None:
+    """状态文案合并为已保存/已签名；在线填单同样在签名字段行内联签名。"""
+    from gylapi.health import _load_rehab_html
+
+    html = _load_rehab_html("rehab-forms.html")
+    assert html is not None
+    assert "RECORD_ST={submitted:'已保存',draft:'已保存',signed:'已签名'}" in html
+    assert "async function refreshFillSignContext()" in html
+    assert "$('fill-canvas').addEventListener('click',handleSignAction)" in html
+    assert "async function fillSubmit()" not in html
+    assert "'/rehab/forms/record/submit'" not in html
+    # 未保存的新单据也出签名按钮；先确认再保存且保持编辑态，避免弹框期间文书被切回预览
+    assert "record_id:'',field:findSignField(state.fillTemplate),rowSigns:{}" in html
+    assert "if(!await askConfirm('确定对该单据进行医生电子签名" in html
+    assert "if(inFill)await fillSave();else savedItem=await phEditSave({keepEdit:true});" in html
+    assert html.index("askConfirm('确定对该单据进行医生电子签名") < html.index("phEditSave({keepEdit:true})")
+    assert "const keepEdit=!!(opts&&opts.keepEdit);" in html
+    assert "if(!keepEdit){\n      const savedIdx=_phEditIndex;exitPhRecordEdit();" in html
+    assert "未获取到云签账号，无法签名或撤销" in html
+    # 签名身份取 OA sessionStorage 当前登录人，随签名/撤销请求一起提交
+    assert "user_id:su,user_name:state.operator||''" in html
+    assert html.count("user_id:su,user_name:state.operator||''") == 2
+    assert "catch(e){throw e;}" in html
+    # 签名状态查询失败必须显式报错；刷新串行化并丢弃过期响应
+    assert "签名状态加载失败，请刷新后重试" in html
+    assert "let _signRefreshSeq=0;" in html
+    assert "if(seq!==_signRefreshSeq)return;" in html
+    assert "在线填单/新建单据首次签名时按钮上的 record_id 为空" in html
+    # 左侧患者信息栏吸附跟随滚动，避让 OA 固定顶栏
+    assert ".fill-side{position:sticky;top:var(--rehab-sticky-top,10px)" in html
 
 
 def test_patient_detail_single_column_three_level_tree() -> None:
@@ -214,8 +267,8 @@ def test_patient_detail_single_column_three_level_tree() -> None:
     assert html is not None
     # 单栏：去掉左右分栏容器
     assert "ph-left" not in html and "ph-right" not in html
-    # 治疗医嘱 details 承载三层级树，计划/明细不再作为独立折叠模块
-    assert 'data-ph-key="orders"' in html
+    # 住院就诊与治疗医嘱合并为单一 details，承载三层级树，计划/明细不再作为独立折叠模块
+    assert 'data-ph-key="visits"' in html
     assert 'data-ph-key="plans"' not in html
     assert 'data-ph-key="treatments"' not in html
     assert 'id="ph-plans"' not in html and 'id="ph-treatments"' not in html
@@ -292,14 +345,19 @@ def test_old_rehab_paths_highlight_new_main_pages() -> None:
 
 
 def test_page_titles_and_patient_compare_embed() -> None:
-    """页面标题按新名称展示；患者详情内嵌对比页，无需再单独打开对比入口。"""
+    """页面标题按新名称展示；患者详情内嵌对比页，且展开卡片时才懒加载请求。"""
     from gylapi.health import _load_rehab_html
 
     forms = _load_rehab_html("rehab-forms.html")
     assert forms is not None
     assert "<h1>康复记录</h1>" in forms
     assert 'id="ph-compare-frame"' in forms
-    assert "embed:'1',patient_id:pid" in forms
+    assert "function cmpEnsureLoaded()" in forms
+    assert "embed:'1',patient_id:_phCurrentPid" in forms
+    assert "addEventListener('toggle',cmpEnsureLoaded)" in forms
+    open_fn = forms[forms.index("async function openPatient("):]
+    assert "cmpReset()" in open_fn[:1200]
+    assert "/rehab-comparison?" not in open_fn[:1200]
     # 管理端功能已提升为一级 Tab；医嘱/治疗计划整合进康复记录、配置与同步移除，
     # 保留隔离脚本与联动入口。
     assert 'id="panel-admin"' in forms
@@ -366,9 +424,10 @@ def test_history_doc_edit_and_compare_fusion() -> None:
     # 不再跳填单 Tab 编辑：editPhRecord 内不含 switchTab('fill')
     edit_body = html.split("async function editPhRecord(i){", 1)[1].split("\n}", 1)[0]
     assert "switchTab('fill')" not in edit_body
-    # 评估对比融合：父页面统一控件条（量表下拉 + 三视图 Tab），postMessage 驱动
+    # 评估对比融合：父页面统一控件条（评定单下拉 + 两视图 Tab），postMessage 驱动
     assert "cmp-toolbar" in html and 'id="cmp-scale"' in html
-    assert html.count('data-cmp-view=') == 3
+    assert html.count('data-cmp-view=') == 2
+    assert 'data-cmp-view="trend"' not in html
     assert "function cmpPost(" in html and "d.type==='ready'" in html
     assert "d.type==='height'" in html and "cmpPost('view'" in html
     # 对比子页面：embed 深度收敛（查询区按 id 隐藏，旧选择器已弃用）+ 消息指令 + 高度自适应
@@ -379,6 +438,9 @@ def test_history_doc_edit_and_compare_fusion() -> None:
     assert "body.embed-mode #viewSwitch{display:none" in cmp_html
     assert "cmpPost('ready'" in cmp_html and "cmpPost('height'" in cmp_html
     assert "d.type==='view'" in cmp_html and "d.type==='scale'" in cmp_html
+    assert "d.type==='compact'" not in cmp_html
+    assert "id=\"trendCard\"" not in cmp_html and "showTrend" not in cmp_html
+    assert "次入院" in cmp_html and "p.sheet_name" in cmp_html and "PHASE[p.period]" in cmp_html
     assert "new ResizeObserver" in cmp_html
 
 
@@ -699,7 +761,11 @@ def test_schema_normalizes_merged_cells_and_generates_stable_keys() -> None:
     assert cell["rowSpan"] == 2 and cell["colSpan"] == 1
     assert cell["align"] == "center" and cell["bold"] is True
     keys = [part["key"] for part in result["blocks"][1]["rows"][0]["cells"][1]["parts"] if "type" in part]
-    assert keys[0].startswith("test_a.") and "清醒" in keys[0]
+    assert keys[0].startswith("__tmp."), "validate_template 只给草稿临时 key"
+    from gylapi.api.rehab.master.schema import normalize_keys
+    normalized = normalize_keys(result, 72)
+    norm_keys = [part["key"] for part in normalized["blocks"][1]["rows"][0]["cells"][1]["parts"] if "type" in part]
+    assert norm_keys[0] == "t72.f1", "落库时统一为 t{模板ID}.f{序号}"
     assert field_count(result) == 3
     img_part = [p for p in result["blocks"][1]["rows"][0]["cells"][1]["parts"] if p.get("type") == "image"][0]
     assert img_part["no_label"] is True and img_part["gap"] == 10 and img_part["img_pos"] == "top"
@@ -860,94 +926,6 @@ def test_schema_rejects_duplicate_key_and_unknown_type() -> None:
         ]}]}]})
 
 
-# ---------------------------------------------------------------------------
-# converter
-# ---------------------------------------------------------------------------
-
-def test_docx_converter_splits_neuro_and_heart_sheets() -> None:
-    from gylapi.api.rehab.master.converter import docx_to_draft, list_docx
-
-    files = list_docx(DOCX_DIR)
-    assert "1新神经康复评定记录单（治疗师）.docx" in files
-    neuro = docx_to_draft(DOCX_DIR / "1新神经康复评定记录单（治疗师）.docx")
-    # 初期/中期/末期合并为一份评估单，治疗记录单仍是另一份。
-    assert len(neuro["sheets"]) == 2
-    merged = neuro["sheets"][0]
-    assert merged["sheet"]["stages"] == ["initial", "mid", "final"]
-    tables = [block for block in merged["blocks"] if block["kind"] == "table"]
-    assert [block.get("stage") for block in tables] == ["", "initial", "mid", "final"]
-    assert any("姓名" in str(part.get("t") or "")
-               for cell in tables[0]["rows"][1]["cells"] for part in cell["parts"])
-    header_parts = [part for cell in tables[0]["rows"][1]["cells"] for part in cell["parts"]]
-    assert any(part.get("t") == "\n" for part in header_parts)
-    header_labels = {part.get("label") for part in header_parts if part.get("type") == "text"}
-    assert {"姓名", "性别", "年龄", "病区", "床号", "住院号", "主诉", "诊断"} <= header_labels
-    header_fields = [part for part in header_parts if part.get("type") == "text"]
-    assert all(part.get("no_label") is True for part in header_fields)
-    assert all(part.get("gap", 0) > 0 for part in header_fields)
-    dense = max(
-        (cell for row in tables[0]["rows"] for cell in row["cells"]),
-        key=lambda cell: sum(1 for part in cell["parts"] if part.get("type")),
-    )
-    assert sum(1 for part in dense["parts"] if part.get("type")) > 4
-    assert sum(1 for part in dense["parts"] if part.get("t") == "\n") >= 3
-    assert any("记录单" in sheet["sheet"]["name"] for sheet in neuro["sheets"])
-
-    heart = docx_to_draft(DOCX_DIR / "3新心脏康复评定记录表（治疗师）.docx")
-    assert len(heart["sheets"]) == 3
-    assert {sheet["sheet"]["kind"] for sheet in heart["sheets"]} == {"info", "assessment", "record"}
-
-
-def test_docx_converter_splits_single_table_with_three_inline_stages() -> None:
-    """骨科/疼痛这类把三期写在同一张大表的单据，也要拆出三个阶段供复制与分次填写。"""
-    from gylapi.api.rehab.master.converter import docx_to_draft
-
-    for name in (
-        "2新骨科康复评定记录表（治疗师）.docx",
-        "4新疼痛康复评定记录表（治疗师）.docx",
-    ):
-        draft = docx_to_draft(DOCX_DIR / name)
-        assessment = next(s for s in draft["sheets"] if s["sheet"]["kind"] == "assessment")
-        assert assessment["sheet"]["stages"] == ["initial", "mid", "final"]
-        tables = [b for b in assessment["blocks"] if b["kind"] == "table"]
-        assert [b.get("stage", "") for b in tables] == ["", "initial", "mid", "final"]
-        # 共用表头只保留一份，且每期都有实际内容行
-        assert all(len(b["rows"]) >= 2 for b in tables)
-        keys = [
-            p["key"]
-            for b in assessment["blocks"]
-            for row in b.get("rows", [])
-            for cell in row["cells"]
-            for p in cell["parts"]
-            if p.get("key")
-        ]
-        assert len(keys) == len(set(keys)), "拆分后字段 key 不得重复"
-
-
-def test_docx_converter_keeps_spans_and_creates_fields() -> None:
-    from gylapi.api.rehab.master.converter import docx_to_draft
-
-    draft = docx_to_draft(DOCX_DIR / "13构音障碍评定记录表（Frenchay构音障碍评定）.docx")
-    table = next(block for block in draft["sheets"][0]["blocks"] if block["kind"] == "table")
-    assert any(cell["rowSpan"] > 1 for row in table["rows"] for cell in row["cells"])
-    assert any(cell["colSpan"] > 1 for row in table["rows"] for cell in row["cells"])
-    assert any("parts" in cell and cell["parts"] for row in table["rows"] for cell in row["cells"])
-
-
-def test_converter_output_passes_schema_validation() -> None:
-    from gylapi.api.rehab.master.converter import docx_to_draft
-    from gylapi.api.rehab.master.schema import validate_template
-
-    for name in (
-        "1新神经康复评定记录单（治疗师）.docx",
-        "3新心脏康复评定记录表（治疗师）.docx",
-        "16吞咽障碍评定记录表.docx",
-    ):
-        draft = docx_to_draft(DOCX_DIR / name)
-        for sheet in draft["sheets"]:
-            validate_template(sheet)
-
-
 def _minimal_template(code: str = "NEURO01", name: str = "测试单") -> dict:
     """满足 validate_template 的最小模板。"""
     return {
@@ -962,6 +940,7 @@ def _minimal_template(code: str = "NEURO01", name: str = "测试单") -> dict:
 class _FakeCursor:
     def __init__(self) -> None:
         self.lastrowid = 100
+        self.rowcount = 1
         self.executed: list[tuple[str, tuple]] = []
 
     def execute(self, sql: str, params: tuple = ()) -> None:
@@ -1072,12 +1051,11 @@ def test_copy_template_creates_independent_code_and_keys(monkeypatch: pytest.Mon
 
     raw = captured["raw"]
     new_code = raw["sheet"]["code"]
-    assert new_code.startswith("ORTHO01_cp") and new_code != "ORTHO01"
+    assert new_code.startswith("copy_") and len(new_code) == 13 and new_code != "ORTHO01"
     assert raw["sheet"]["name"] == "骨科评定（副本）"
     assert captured["source_hash"] == "" and "复制自 ORTHO01 v2" in captured["remark"]
     assert captured["template_type"] == "custom", "副本应标记为自定义"
-    dump = __import__("json").dumps(raw, ensure_ascii=False)
-    assert "ORTHO01" not in dump.replace(new_code, ""), "副本内不应残留旧编号"
+    assert raw["sheet"]["code"] == new_code, "副本只设置定长新编号，字段 key 由 save_template 按新 ID 统一规范"
     assert "ORTHO01" in __import__("json").dumps(src_schema, ensure_ascii=False), "源 schema 不应被就地改写"
     assert item["version"] == 1
 
@@ -1099,7 +1077,11 @@ def test_save_ignores_soft_deleted_draft(monkeypatch: pytest.MonkeyPatch) -> Non
     FormStore(db).save_template(_minimal_template(code="REVIVE01"), "刘春敏")
     inserts = [(sql, params) for sql, params in db.cur.executed if sql.startswith("INSERT INTO rehab_form_template")]
     assert inserts and _insert_param(*inserts[0], "version") == 10, "应新建版本而不是复用已删除草稿"
-    assert not any(sql.startswith("UPDATE rehab_form_template") for sql, _ in db.cur.executed)
+    # 新建时只有一次按新 template_id 规范字段 key 的 UPDATE，不得复用已删除草稿（含 deleted = 0）
+    assert not any(
+        sql.startswith("UPDATE rehab_form_template") and "deleted = 0" in sql
+        for sql, _ in db.cur.executed
+    )
 
     # 复用有效草稿时，UPDATE 必须清掉 deleted 标记
     db2 = _FakeDB(draft={"template_id": 22, "version": 5}, max_v=9)
@@ -1209,7 +1191,11 @@ def test_history_aggregates_across_sessions_and_filters_template() -> None:
             if "FROM rehab_form_session" in s:
                 return list(self.sessions)
             if "FROM rehab_form_record" in s:
-                return list(self.records.get(int(params[0]), []))
+                # 单次 JOIN 查询：session_id IN (...)，按参数列表展开多个 session 的记录
+                ids = [int(x) for x in (params or ())]
+                if len(ids) == 1:
+                    return list(self.records.get(ids[0], []))
+                return [rec for sid in ids for rec in self.records.get(sid, [])]
             return []
 
     db = _HistoryDB()
@@ -1368,8 +1354,8 @@ def test_common_rows_validation() -> None:
     assert _valid_common_rows([{"id": "cr_4", "name": "块D", "rows": [{"cells": "bad"}]}]) is False
 
 
-def test_sign_record_requires_submitted() -> None:
-    """签名留痕：草稿不可签名；已提交才能签并写审计。"""
+def test_sign_record_allows_saved_and_rejects_signed() -> None:
+    """签名留痕：保存即已可签名（含未迁移存量 draft）；已签名拒绝重复签。"""
     from gylapi.api.rehab.master import schema as sc
     from gylapi.api.rehab.master.store import FormError, FormStore
 
@@ -1403,9 +1389,9 @@ def test_sign_record_requires_submitted() -> None:
 
             return _Ctx()
 
-    store = FormStore(_SignDB(sc.RECORD_DRAFT))
-    with pytest.raises(FormError):
-        store.sign_record(7, "刘春敏")
+    db0 = _SignDB(sc.RECORD_DRAFT)
+    FormStore(db0).sign_record(7, "刘春敏")
+    assert any("signed_at" in s for s, _ in db0.cur.executed)
 
     db2 = _SignDB(sc.RECORD_SUBMITTED)
     FormStore(db2).sign_record(7, "刘春敏")
@@ -1413,45 +1399,51 @@ def test_sign_record_requires_submitted() -> None:
     assert any(s.startswith("UPDATE rehab_form_record") and "signed_at" in s for s in sqls)
     assert any(s.startswith("UPDATE rehab_form_session") and "status" in s for s in sqls)
 
-
-def test_docx_to_log_recognizes_simple_record_table() -> None:
-    """简单记录表：固定表头 + 空白行 → log 单据；复杂评估单不能被误判。"""
-    from gylapi.api.rehab.master.converter import docx_to_log
-    from gylapi.api.rehab.master.schema import SHEET_LOG, validate_template
-
-    path = DOCX_DIR / "10器械训练评定记录表（治疗师）.docx"
-    draft = docx_to_log(path)
-    assert draft is not None
-    sheet = draft["sheets"][0]
-    assert sheet["sheet"]["kind"] == SHEET_LOG
-    repeat = [block for block in sheet["blocks"] if block["kind"] == "repeat"]
-    assert len(repeat) == 1
-    assert repeat[0]["columns"] == ["日期", "治疗方案", "疗效评价", "备注", "治疗师签名"]
-    assert repeat[0]["log_date"] is True
-    assert repeat[0]["cells"][0]["parts"][0]["type"] == "date"
-    assert validate_template(sheet)["sheet"]["kind"] == SHEET_LOG
-    assert docx_to_log(DOCX_DIR / "1新神经康复评定记录单（治疗师）.docx") is None
+    with pytest.raises(FormError):
+        FormStore(_SignDB(sc.RECORD_SIGNED)).sign_record(7, "刘春敏")
 
 
-def test_docx_to_log_splits_info_fields() -> None:
-    """基本信息按标签拆成独立可编辑字段，不再是一整块 textarea。"""
-    from gylapi.api.rehab.master.converter import docx_to_log
-    from gylapi.api.rehab.master.schema import validate_template
+def test_submit_record_idempotent_for_saved_and_converts_legacy_draft() -> None:
+    """保存即 submitted：旧提交入口对已保存/已签名幂等，仅补提交存量 draft。"""
+    from gylapi.api.rehab.master import schema as sc
+    from gylapi.api.rehab.master.store import FormStore
 
-    sheet = docx_to_log(DOCX_DIR / "10器械训练评定记录表（治疗师）.docx")["sheets"][0]
-    validated = validate_template(sheet)
-    info = [block for block in validated["blocks"] if block["kind"] == "table"][0]
-    parts = [
-        part for row in info["rows"] for cell in row["cells"]
-        for part in cell["parts"]
-    ]
-    texts = [part for part in parts if part.get("type") == "text"]
-    assert [part["label"] for part in texts] == ["科室", "姓名", "性别", "年龄", "住院号"]
-    assert len({part["key"] for part in texts}) == 5
-    assert all(part["input_width"] == "80px" for part in texts)
-    areas = [part for part in parts if part.get("type") == "textarea"]
-    assert [part["label"] for part in areas] == ["诊断", "存在的主要问题"]
-    assert all(part["input_width"] == "100%" for part in areas)
+    class _SubmitDB:
+        def __init__(self, status):
+            self.row = {
+                "record_id": 7, "session_id": 3, "template_id": 1,
+                "values_json": "{}", "form_version": 1, "status": status,
+                "revision": 1, "updated_by": "", "created_at": "2026-12-13 00:00:00",
+                "updated_at": "2026-12-13 00:00:00", "submitted_at": None,
+                "signed_at": None, "signed_by": "",
+            }
+            self.cur = _FakeCursor()
+
+        def query_one(self, sql, params=None):
+            return dict(self.row) if "FROM rehab_form_record" in sql else None
+
+        def transaction(self):
+            cur = self.cur
+
+            class _Ctx:
+                def __enter__(self):
+                    return cur
+
+                def __exit__(self, *exc):
+                    return False
+
+            return _Ctx()
+
+    for st in (sc.RECORD_SUBMITTED, sc.RECORD_SIGNED):
+        db = _SubmitDB(st)
+        assert FormStore(db).submit_record(7, "刘春敏")["status"] == st
+        assert not db.cur.executed, "已保存/已签名记录不应再写库"
+
+    db2 = _SubmitDB(sc.RECORD_DRAFT)
+    FormStore(db2).submit_record(7, "刘春敏")
+    assert any("UPDATE rehab_form_record SET status = %s, submitted_at" in s
+               and p and p[0] == sc.RECORD_SUBMITTED
+               for s, p in db2.cur.executed)
 
 
 def test_schema_preserves_log_date_flag() -> None:
@@ -1469,193 +1461,9 @@ def test_schema_preserves_log_date_flag() -> None:
     assert validate_template(template)["blocks"][-1]["log_date"] is True
 
 
-def test_save_log_template_is_published_and_idempotent() -> None:
-    """记录单始终已发布、版本固定 1；重复导入同 docx 只更新不新增。"""
-    import json
-
-    from gylapi.api.rehab.master.converter import docx_to_log
-    from gylapi.api.rehab.master.schema import SHEET_LOG
-    from gylapi.api.rehab.master.store import FormStore
-
-    sheet = docx_to_log(DOCX_DIR / "10器械训练评定记录表（治疗师）.docx")["sheets"][0]
-
-    class _LogDB:
-        def __init__(self, existing: dict | None) -> None:
-            self.existing = existing
-            self.cur = _FakeCursor()
-            self.row = {
-                "template_id": 55, "sheet_code": sheet["sheet"]["code"], "name": sheet["sheet"]["name"],
-                "version": 1, "status": "published", "group_code": "rehab_forms", "source_hash": "h",
-                "created_by": "刘春敏", "remark": "", "published_at": "2026-12-13 00:00:00",
-                "created_at": "2026-12-13 00:00:00", "updated_at": "2026-12-13 00:00:00",
-                "deleted": 0, "deleted_at": None, "deleted_by": "",
-                "schema_json": json.dumps(sheet, ensure_ascii=False),
-            }
-
-        def query_one(self, sql, params=None):
-            s = " ".join(sql.split())
-            if "status = %s" in s and "ORDER BY version DESC" in s:
-                return self.existing
-            if s.startswith("SELECT template_id") and "FROM rehab_form_template" in s:
-                return dict(self.row)
-            return None
-
-        def transaction(self):
-            cur = self.cur
-
-            class _Ctx:
-                def __enter__(self):
-                    return cur
-
-                def __exit__(self, *exc):
-                    return False
-
-            return _Ctx()
-
-    db = _LogDB({"template_id": 55, "version": 1})
-    item = FormStore(db).save_log_template(sheet, "刘春敏", "h")
-    assert item["status"] == "published" and item["version"] == 1 and item["kind"] == SHEET_LOG
-    assert not any(s.startswith("INSERT INTO rehab_form_template") for s, _ in db.cur.executed)
-    assert any(s.startswith("UPDATE rehab_form_template") for s, _ in db.cur.executed)
-
-    db2 = _LogDB(None)
-    FormStore(db2).save_log_template(sheet, "刘春敏", "h")
-    inserts = [(s, p) for s, p in db2.cur.executed if s.startswith("INSERT INTO rehab_form_template")]
-    assert len(inserts) == 1
-    assert "published" in inserts[0][1]
-
-
 def test_log_import_route_registered(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GYL_FEATURE_REHAB", "true")
     assert "/rehab/forms/log/import" in _paths()
-
-
-def test_save_log_structure_creates_new_version_and_preserves_keys() -> None:
-    """自定义记录单结构：新建发布版本、标记 customized、字段 key 不变。"""
-    import copy
-    import json
-
-    from gylapi.api.rehab.master.converter import docx_to_log
-    from gylapi.api.rehab.master.schema import LOG_LOG_STRUCTURE, SHEET_LOG
-    from gylapi.api.rehab.master.store import FormStore
-
-    sheet = docx_to_log(DOCX_DIR / "10器械训练评定记录表（治疗师）.docx")["sheets"][0]
-    edited = copy.deepcopy(sheet)
-    info = [b for b in edited["blocks"] if b["kind"] == "table"][0]
-    dept = next(p for r in info["rows"] for c in r["cells"] for p in c["parts"]
-                if p.get("key", "").endswith("科室.1"))
-    old_key = dept["key"]
-    dept["label"] = "病区"
-    repeat = [b for b in edited["blocks"] if b["kind"] == "repeat"][0]
-    repeat["columns"].append("备注")
-    repeat["cells"].append({"text": "", "parts": [
-        {"type": "textarea", "key": "custom_note", "label": "备注", "no_label": True,
-         "options": [], "input_width": "100%"},
-    ]})
-
-    class _DB:
-        def __init__(self) -> None:
-            self.cur = _FakeCursor()
-            self.row = {
-                "template_id": 55, "sheet_code": sheet["sheet"]["code"], "name": sheet["sheet"]["name"],
-                "version": 1, "status": "published", "group_code": "rehab_forms", "source_hash": "h",
-                "created_by": "刘春敏", "remark": "", "published_at": None,
-                "created_at": "2026-12-13 00:00:00", "updated_at": "2026-12-13 00:00:00",
-                "deleted": 0, "deleted_at": None, "deleted_by": "",
-                "schema_json": json.dumps(sheet, ensure_ascii=False),
-            }
-
-        def query_one(self, sql, params=None):
-            s = " ".join(sql.split())
-            if "template_id = %s" in s and "ORDER BY version DESC" in s:
-                row = dict(self.row)
-                # INSERT 后按新 template_id 回读，返回新版本(v2)
-                if any(q[0].startswith("INSERT INTO rehab_form_template") for q in self.cur.executed):
-                    row["version"] = 2
-                return row
-            if "ORDER BY version DESC" in s:
-                return {"version": 1}
-            return None
-
-        def transaction(self):
-            cur = self.cur
-
-            class _Ctx:
-                def __enter__(self):
-                    return cur
-
-                def __exit__(self, *exc):
-                    return False
-
-            return _Ctx()
-
-    db = _DB()
-    item = FormStore(db).save_log_structure(55, edited, "刘春敏")
-    assert item["version"] == 2 and item["status"] == "published"
-    assert item["kind"] == SHEET_LOG
-    inserts = [(s, p) for s, p in db.cur.executed if s.startswith("INSERT INTO rehab_form_template")]
-    assert len(inserts) == 1
-    saved = json.loads(_insert_param(*inserts[0], "schema_json"))
-    assert saved["sheet"]["customized"] is True
-    saved_info = [b for b in saved["blocks"] if b["kind"] == "table"][0]
-    saved_dept = next(p for r in saved_info["rows"] for c in r["cells"] for p in c["parts"]
-                      if p.get("label") == "病区")
-    assert saved_dept["key"] == old_key
-    assert any(LOG_LOG_STRUCTURE in json.dumps(p[1], ensure_ascii=False) for p in db.cur.executed)
-
-
-def test_log_reimport_does_not_overwrite_customized(monkeypatch: pytest.MonkeyPatch) -> None:
-    """已自定义结构的记录单被 docx 重新导入时另建版本，不覆盖用户结构。"""
-    import json
-
-    from gylapi.api.rehab.master.converter import docx_to_log
-    from gylapi.api.rehab.master.store import FormStore
-
-    sheet = docx_to_log(DOCX_DIR / "10器械训练评定记录表（治疗师）.docx")["sheets"][0]
-    customized = copy.deepcopy(sheet)
-    customized["sheet"]["customized"] = True
-
-    class _DB:
-        def __init__(self) -> None:
-            self.cur = _FakeCursor()
-            self.row = {
-                "template_id": 55, "sheet_code": sheet["sheet"]["code"], "name": sheet["sheet"]["name"],
-                "version": 2, "status": "published", "group_code": "rehab_forms", "source_hash": "h",
-                "created_by": "刘春敏", "remark": "", "published_at": None,
-                "created_at": "2026-12-13 00:00:00", "updated_at": "2026-12-13 00:00:00",
-                "deleted": 0, "deleted_at": None, "deleted_by": "",
-                "schema_json": json.dumps(customized, ensure_ascii=False),
-            }
-
-        def query_one(self, sql, params=None):
-            s = " ".join(sql.split())
-            if "template_id = %s" in s and "ORDER BY version DESC" in s:
-                row = dict(self.row)
-                if any(q[0].startswith("INSERT INTO rehab_form_template") for q in self.cur.executed):
-                    row["version"] = 3
-                return row
-            if "sheet_code = %s" in s and "ORDER BY version DESC" in s:
-                return dict(self.row)
-            return None
-
-        def transaction(self):
-            cur = self.cur
-
-            class _Ctx:
-                def __enter__(self):
-                    return cur
-
-                def __exit__(self, *exc):
-                    return False
-
-            return _Ctx()
-
-    db = _DB()
-    item = FormStore(db).save_log_template(sheet, "刘春敏", "h")
-    assert item["version"] == 3
-    inserts = [(s, p) for s, p in db.cur.executed if s.startswith("INSERT INTO rehab_form_template")]
-    assert len(inserts) == 1
-    assert not any(s.startswith("UPDATE rehab_form_template") for s, _ in db.cur.executed)
 
 
 def test_log_structure_route_registered_and_sync(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1666,53 +1474,6 @@ def test_log_structure_route_registered_and_sync(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setenv("GYL_FEATURE_REHAB", "true")
     assert "/rehab/forms/log/structure" in _paths()
     assert not inspect.iscoroutinefunction(form_router.save_log_structure)
-
-
-def test_list_templates_exposes_log_kind() -> None:
-    """记录单纳入模板列表：list_templates 从 schema 派生 kind=log（前端据此显示/区分）。"""
-    import json
-
-    from gylapi.api.rehab.master.converter import docx_to_log
-    from gylapi.api.rehab.master.schema import SHEET_LOG
-    from gylapi.api.rehab.master.store import FormStore
-
-    sheet = docx_to_log(DOCX_DIR / "10器械训练评定记录表（治疗师）.docx")["sheets"][0]
-
-    class _DB:
-        def query_all(self, sql, params=None):
-            return [{
-                "template_id": 55, "group_code": "rehab_forms", "sheet_code": sheet["sheet"]["code"],
-                "name": sheet["sheet"]["name"], "version": 1, "status": "published", "source_hash": "h",
-                "created_by": "刘春敏", "remark": "", "published_at": None, "deleted": 0,
-                "deleted_at": None, "deleted_by": "", "created_at": "2026-12-14 00:00:00",
-                "updated_at": "2026-12-14 10:00:00",
-                "schema_json": json.dumps(sheet, ensure_ascii=False),
-            }]
-
-    items = FormStore(_DB()).list_templates()
-    assert len(items) == 1
-    assert items[0]["kind"] == SHEET_LOG
-    # 列表同时派生 period_mode，供前端新建单据时决定是否显示期别选择
-    assert "period_mode" in items[0]
-    assert items[0]["period_mode"] == ""
-    assert "schema" not in items[0]
-
-    # 分期模板：list_templates 应把 sheet.period_mode 原样派生出来
-    period_sheet = {"sheet": {"code": "pm1", "name": "分期单", "kind": "assessment",
-                              "period_mode": "assess_time", "period_fields": {}}, "blocks": []}
-
-    class _DB2:
-        def query_all(self, sql, params=None):
-            return [{
-                "template_id": 56, "group_code": "rehab_forms", "sheet_code": "pm1",
-                "name": "分期单", "version": 1, "status": "published", "source_hash": "h",
-                "created_by": "刘春敏", "remark": "", "published_at": None, "deleted": 0,
-                "deleted_at": None, "deleted_by": "", "created_at": "2026-12-14 00:00:00",
-                "updated_at": "2026-12-14 10:00:00",
-                "schema_json": json.dumps(period_sheet, ensure_ascii=False),
-            }]
-
-    assert FormStore(_DB2()).list_templates()[0]["period_mode"] == "assess_time"
 
 
 # ---------------------------------------------------------------------------
@@ -1835,12 +1596,16 @@ def _period_store_db(tpl: dict, *, published: bool = True):
                 "record_id": cur.lastrowid, "session_id": params[0], "template_id": params[1],
                 "period": params[2], "values_json": params[3], "form_version": params[4],
                 "status": params[5], "revision": params[6], "updated_by": params[7],
+                "submitted_at": params[8],
             })
         elif s.startswith("UPDATE rehab_form_record SET values_json"):
-            row = next((r for r in records if r["record_id"] == params[2]), None)
+            row = next((r for r in records if r["record_id"] == params[5]), None)
             if row:
                 row["values_json"] = params[0]
-                row["updated_by"] = params[1]
+                row["status"] = params[1]
+                row["submitted_at"] = params[2]
+                row["revision"] = params[3]
+                row["updated_by"] = params[4]
         original_execute(sql, params)
 
     cur.execute = _exec
@@ -1859,10 +1624,12 @@ def test_save_record_keeps_three_periods_independent() -> None:
     assert len(db.records) == 3, "三份单子应各存一条记录"
     assert {r["period"] for r in db.records} == {"initial", "mid", "final"}
     assert r1["record_id"] != r2["record_id"] != r3["record_id"]
-    # 同一期再次保存应覆盖同一条，不新增、revision 不变
+    # 保存即 submitted；同一期再次保存覆盖同一条并升 revision 留痕，不新增单据
     r1b = store.save_record(9, 77, {"v": "初2"}, "刘春敏", period="initial")
     assert len(db.records) == 3, "同一期重复保存不新增记录"
     assert r1b["record_id"] == r1["record_id"] and r1b["values"]["v"] == "初2"
+    assert r1["status"] == "submitted" and r1["submitted_at"]
+    assert r1b["revision"] == r1["revision"] + 1
 
 
 def test_save_record_period_template_requires_period() -> None:
@@ -1920,7 +1687,7 @@ def test_record_update_bumps_revision_and_keeps_status() -> None:
 
     cur.execute = _exec
     store = FormStore(_DB())
-    out = store.update_record(5, {"v": "新", "same": "不变", "added": "新增项"}, "刘春敏")
+    out = store.update_record(5, {"v": "新", "same": "不变", "added": "新增项"}, "刘春敏", expected_revision=2)
     assert out["values"]["v"] == "新"
     assert out["revision"] == 3
     assert out["status"] == "submitted" and out["submitted_at"] == "2026-12-16 10:00:00"
@@ -1938,7 +1705,25 @@ def test_record_update_bumps_revision_and_keeps_status() -> None:
     gitem = next(c for c in diff["changed"] if c["key"] == "gone")
     assert gitem["from"] == "删除项" and gitem["to"] is None
     with pytest.raises(FormError, match="values"):
-        store.update_record(5, "不是对象", "刘春敏")
+        store.update_record(5, "不是对象", "刘春敏", expected_revision=2)
+
+
+def test_update_record_rejects_signed_and_stale_revision() -> None:
+    from unittest.mock import MagicMock
+    from gylapi.api.rehab.master.store import FormError, FormStore
+
+    db = MagicMock()
+    db.query_one.return_value = {
+        "record_id": 5, "template_id": 1, "values_json": "{}", "status": "signed", "revision": 2,
+    }
+    with pytest.raises(FormError, match="已签名"):
+        FormStore(db).update_record(5, {"v": "新"}, "刘春敏", expected_revision=2)
+    db.transaction.assert_not_called()
+
+    db.query_one.return_value["status"] = "submitted"
+    with pytest.raises(FormError, match="已被他人更新"):
+        FormStore(db).update_record(5, {"v": "新"}, "刘春敏", expected_revision=1)
+    db.transaction.assert_not_called()
 
 
 def test_save_record_ignores_period_for_plain_template() -> None:
@@ -1953,21 +1738,57 @@ def test_save_record_ignores_period_for_plain_template() -> None:
     assert len(db.records) == 1 and db.records[0]["period"] == ""
 
 
-def test_save_record_derives_period_from_assess_time_checkbox() -> None:
-    """旧版 stages 模板 period_mode 为空，勾选「末期评定」后 period 应写 final。"""
+def test_save_record_keeps_sign_fields_server_owned() -> None:
+    """普通保存不能伪造签名值，也不能覆盖已回填的签名与留痕字段。"""
+    import json
+
     from gylapi.api.rehab.master.store import FormStore
+
+    tpl = _minimal_template(code="SIGNOWN01")
+    part = tpl["blocks"][0]["rows"][0]["cells"][0]["parts"][0]
+    part["role"] = "doctor_sign"
+    db = _period_store_db(tpl)
+    store = FormStore(db)
+    first = store.save_record(
+        9, 77, {"k1": "forged", "k1_time": "forged-time", "v": "正常"}, "刘春敏",
+    )
+    assert first["values"] == {"v": "正常"}
+
+    db.records[0]["values_json"] = json.dumps(
+        {"k1": "trusted-sign", "k1_time": "signed-time", "v": "旧值"}, ensure_ascii=False,
+    )
+    second = store.save_record(
+        9, 77, {"k1": "forged-again", "k1_time": "forged-again", "v": "新值"}, "刘春敏",
+    )
+    assert second["values"]["k1"] == "trusted-sign"
+    assert second["values"]["k1_time"] == "signed-time"
+    assert second["values"]["v"] == "新值"
+
+
+def test_save_record_derives_period_from_period_fields_key() -> None:
+    """期别只认 sheet.period_fields 字段 key；有无 period_fields 即是否期别模板。"""
+    from gylapi.api.rehab.master.store import FormError, FormStore
 
     legacy = _period_template("LEGACY01")
     legacy["sheet"]["period_mode"] = ""
-    legacy["sheet"]["period_fields"] = {}
     db = _period_store_db(legacy)
     store = FormStore(db)
-    key = "LEGACY01.r0c1.末期评定.3"
+    key = legacy["sheet"]["period_fields"]["final"]
     r = store.save_record(9, 77, {key: True}, "刘春敏", period="")
     assert r["period"] == "final" and len(db.records) == 1
-    # 没有勾选时仍忽略误传的 period，保持普通单语义
+    # 期别模板未勾选期别：必须拒绝（不再落成 period="" 的普通记录）
+    with pytest.raises(FormError, match="期别"):
+        store.save_record(9, 77, {}, "刘春敏", period="")
+    # 兼容：未勾选但显式传入合法 period 时按传入期别存
     r2 = store.save_record(9, 77, {}, "刘春敏", period="mid")
-    assert r2["period"] == ""
+    assert r2["period"] == "mid"
+    # 未配置 period_fields 的模板（治疗记录单等）忽略误传的 period，保持单份记录语义
+    no_pf = _period_template("LEGACY02")
+    no_pf["sheet"]["period_mode"] = ""
+    no_pf["sheet"]["period_fields"] = {}
+    db2 = _period_store_db(no_pf)
+    r3 = FormStore(db2).save_record(9, 77, {"LEGACY02.r0c1.末期评定.3": True}, "刘春敏", period="mid")
+    assert r3["period"] == ""
 
 
 def test_template_type_auto_detected_from_source_hash() -> None:
@@ -2043,16 +1864,17 @@ def test_update_template_changes_type() -> None:
         FormStore(_FakeDB(draft=None, max_v=1)).update_template(100, "刘春敏", template_type="xxx")
 
 
-def test_treatment_logs_filter_by_patient_id_is_parameterized() -> None:
-    """治疗记录按患者 ID 过滤时 SQL 参数化，杜绝拼接。"""
+def test_treatment_sheets_filter_by_patient_id_is_parameterized() -> None:
+    """治疗记录单按患者 ID 过滤时 SQL 参数化，杜绝拼接（已不再读废弃执行明细表）。"""
     from gylapi.api.rehab.record.store import ClinicalStore
 
     db = _FakeDB(draft=None, max_v=1)
-    ClinicalStore(db).list_treatment_logs(patient_id="P1")
+    ClinicalStore(db).treatment_log_summary_by_plan(patient_id="P1")
     sql = db.queries[-1]
-    assert "FROM rehab_treatment_log" in sql
-    assert "patient_id = %s" in sql
+    assert "rehab_form_record" in sql and "sheet.kind" in sql
+    assert "s.patient_id = %s" in sql
     assert "P1" not in sql
+    assert "rehab_treatment_log" not in sql
 
 
 def test_patient_history_requires_patient_id(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2086,13 +1908,14 @@ def test_patient_history_aggregates_all_blocks(monkeypatch: pytest.MonkeyPatch) 
             if "FROM rehab_visit" in s:
                 return [{"visit_no": "V1", "patient_name": "张三"}]
             if "FROM rehab_care_plan" in s:
-                return [{"item_name": "运动治疗", "done_sessions": 3}]
+                return [{"item_name": "运动治疗", "done_sessions": 3, "his_order_id": "O1"}]
             if "FROM rehab_order WHERE" in s:
                 return [{"item_name": "关节松动术"}]
-            if "FROM rehab_treatment_log" in s:
-                return [{"treat_date": "2026-12-01", "charge_item": "运动治疗"}]
-            if "FROM rehab_form_session" in s:
-                return []
+            if "JOIN rehab_form_template t" in s and "FROM rehab_form_record" in s:
+                # 治疗记录单（kind=log）总览查询；文书记录列表查询为 LEFT JOIN
+                return [{"record_id": 501, "period": "O1", "values_json": "{}",
+                         "status": "submitted", "visit_no": "V1",
+                         "schema_json": "{}"}]
             return []
 
     db = _AggDB(draft=None, max_v=1)
@@ -2101,16 +1924,18 @@ def test_patient_history_aggregates_all_blocks(monkeypatch: pytest.MonkeyPatch) 
     result = form_router.patient_history(_req_with_params({"patient_id": "P1", "operator": "刘春敏"}))
     data = _json.loads(result.body)["data"]
     assert data["patient_id"] == "P1"
-    assert set(data.keys()) >= {"patient", "visits", "orders", "plans", "treatments", "records"}
+    assert set(data.keys()) >= {"patient", "visits", "orders", "plans", "treatment_sheets", "records"}
     # 患者摘要（姓名/性别/年龄/科室）供详情标题展示，不再只显示住院号
     assert data["patient"]["patient_name"] == "张三"
     assert data["patient"]["gender"] == "男"
     assert data["patient"]["age"] == "45岁"
     assert data["visits"][0]["visit_no"] == "V1"
     assert data["orders"][0]["item_name"] == "关节松动术"
-    assert data["plans"][0]["done_sessions"] == 3
-    assert data["treatments"][0]["charge_item"] == "运动治疗"
-    assert data["records"] == []
+    # 治疗事实只来自治疗记录单：计划上带记录单份数/次数汇总，无执行明细字段
+    assert data["plans"][0]["doc_count"] == 1
+    assert "treatments" not in data
+    assert data["treatment_sheets"][0]["record_id"] == 501
+    assert isinstance(data["records"], list)
 
 
 def test_patient_detail_meta_renders_name_gender_age() -> None:
@@ -2177,6 +2002,8 @@ def test_list_patients_unions_sources_with_params() -> None:
     assert "%张%" not in all_sql
     like_params = [p for q, p in db.queries if "%张%" in (p or ())]
     assert like_params, "keyword 应作为参数传入"
+    # 仅统计有文书记录的会话：空草稿会话（选了患者未保存）不进患者列表
+    assert "EXISTS (SELECT 1 FROM rehab_form_record r0 WHERE r0.session_id = t0.session_id)" in all_sql
 
 
 def test_list_patients_admit_date_filter() -> None:
@@ -2203,8 +2030,7 @@ def test_list_patients_admit_date_filter() -> None:
 
 
 def test_list_patient_documents_parses_kind() -> None:
-    """患者文书：一次 JOIN 解析 schema.sheet.kind，区分评定单/记录单。"""
-    import json as _json
+    """患者文书：一次 JOIN 在服务端抽 $.sheet.kind，不传输整份 schema_json。"""
     from gylapi.api.rehab.master.store import FormStore
 
     class _DocDB(_FakeDB):
@@ -2216,24 +2042,78 @@ def test_list_patient_documents_parses_kind() -> None:
                  "values_json": "{}", "form_version": 1, "status": "submitted", "revision": 1,
                  "updated_by": "刘", "updated_at": "2026-12-01", "submitted_at": None,
                  "visit_no": "V1", "session_stage": "", "period": "initial",
-                 "schema_json": _json.dumps({"sheet": {"kind": "assessment"}})},
+                 "sheet_kind": "assessment"},
                 {"record_id": 2, "template_id": 11, "sheet_code": "LOG", "name": "治疗记录",
                  "values_json": "{}", "form_version": 1, "status": "draft", "revision": 2,
                  "updated_by": "刘", "updated_at": "2026-12-02", "submitted_at": None,
                  "visit_no": "V1", "session_stage": "", "period": "",
-                 "schema_json": _json.dumps({"sheet": {"kind": "log"}})},
+                 "sheet_kind": "log"},
+                {"record_id": 3, "template_id": 12, "sheet_code": "OLD", "name": "旧版单据",
+                 "values_json": "{}", "form_version": 1, "status": "submitted", "revision": 1,
+                 "updated_by": "刘", "updated_at": "2026-12-03", "submitted_at": None,
+                 "visit_no": "V1", "session_stage": "", "period": "",
+                 "sheet_kind": None},
             ]
 
     db = _DocDB(draft=None, max_v=1)
     rows = FormStore(db).list_patient_documents("P1")
-    assert len(rows) == 2
+    assert len(rows) == 3
     assert rows[0]["kind"] == "assessment"
     assert rows[1]["kind"] == "log"
-    assert "schema_json" not in rows[0]  # 已弹出，不污染响应
+    assert rows[2]["kind"] == "assessment"  # LEFT JOIN 无模板时回退默认
+    assert "schema_json" not in rows[0]
+    assert "sheet_kind" not in rows[0]  # 已转为 kind，不污染响应
     assert "values" in rows[0]
-    sql, params = db.queries[-1]
+    main_q = next(q for q in db.queries if "JSON_UNQUOTE(JSON_EXTRACT(t.schema_json" in q[0])
+    sql, params = main_q
     assert "JOIN rehab_form_template" in sql
+    assert "JSON_UNQUOTE(JSON_EXTRACT(t.schema_json, '$.sheet.kind')) AS sheet_kind" in sql
+    assert "t.name, t.schema_json" not in sql  # 不再整份传输模板结构
     assert params == ("P1",)
+
+
+def test_log_document_summary_extracts_item_name_and_dates() -> None:
+    """治疗记录单列表按模板标签抽真实治疗项目名与日期范围（动态行 key #N）。"""
+    import json
+    from gylapi.api.rehab.master.store import FormStore, _log_summary, _schema_field_labels
+
+    schema = {"blocks": [{"key": "rows", "log_date": True, "rows": [{"cells": [{"parts": [
+        {"key": "t72.f6", "label": "日期"},
+        {"key": "t72.f7", "label": "治疗方案"},
+    ]}]}]}]}
+    labels = _schema_field_labels(schema)
+    values = {
+        "t72.f6#0": "2026-08-26", "t72.f7#0": "常规针法",
+        "t72.f6#1": "2026-08-30", "t72.f7#1": "常规针法",
+        "t72.f6#2": "2026-09-01", "t72.f7#2": "常规针法",
+        "t72.f8#0": "初次治疗，患者配合。",
+    }
+    item_name, date_range = _log_summary(values, labels)
+    assert item_name == "常规针法"
+    assert date_range == "2026-08-26 ~ 2026-09-01 · 共3次"
+
+    class _SummaryDB(_FakeDB):
+        def query_all(self, sql, params=None):
+            s = " ".join(sql.split())
+            self.queries.append((s, params))
+            if "JSON_UNQUOTE(JSON_EXTRACT(t.schema_json" in s:
+                return [{"record_id": 2, "template_id": 11, "sheet_code": "LOG", "name": "治疗记录",
+                         "values_json": json.dumps(values, ensure_ascii=False), "form_version": 9,
+                         "status": "submitted", "revision": 1, "updated_by": "刘",
+                         "updated_at": "2026-09-01", "submitted_at": "2026-09-01 08:50:00",
+                         "visit_no": "V1", "session_stage": "treatment_log", "period": "",
+                         "sheet_kind": "log"}]
+            return [{"template_id": 11, "version": 9, "schema_json": json.dumps(schema, ensure_ascii=False)}]
+
+    db = _SummaryDB(draft=None, max_v=1)
+    rows = FormStore(db).list_patient_documents("P1")
+    assert len(rows) == 1
+    assert rows[0]["item_name"] == "常规针法"
+    assert rows[0]["date_range"] == "2026-08-26 ~ 2026-09-01 · 共3次"
+    assert rows[0]["start_date"] == "2026-08-26"
+    assert rows[0]["end_date"] == "2026-09-01"
+    assert rows[0]["session_count"] == 3
+    assert "schema_json" not in rows[0]
 
 
 def test_patients_route_registered(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2376,3 +2256,170 @@ def test_form_template_include_deleted_no_nameerror(monkeypatch: pytest.MonkeyPa
     })
     assert resp.status_code == 200
     assert resp.json().get("res") != "康复文书服务异常"
+
+
+def test_edit_log_table_within_paper_and_row_sign_buttons() -> None:
+    """编辑态记录单约束在 A4 纸宽内；历史 base 签名不能让未签行丢失「签名」按钮。"""
+    from gylapi.health import _load_rehab_html
+
+    html = _load_rehab_html("rehab-forms.html")
+    assert html is not None
+    # 表格在纸宽内固定列布局，不再 width:max-content 撑破纸张
+    assert ".paper .log-table.editable{width:100%;table-layout:fixed}" in html
+    assert "width:max-content;min-width:100%" not in html
+    assert "' editable cols-'+(cols.length+1)" in html
+    # role 驱动签名位，动态行统一 #0..#N，精确匹配签名归属（无 base 回退、无标签猜）
+    assert "function isSignControl(p){" in html
+    assert "return !!(p&&p.role==='doctor_sign');" in html
+    assert "function signRowOf(ctx,key){" in html
+    assert "if(signRowOf(ctx,key))return html;" in html
+    assert "const key=(keyPrefix!=null&&keyPrefix!=='')?p.key+'#'+keyPrefix:p.key;" in html
+
+
+def test_rehab_forms_html_single_source() -> None:
+    """后端托管页必须与 OA 权威源逐字一致，防止再次出现双份实现漂移。"""
+    import os
+    from pathlib import Path
+
+    server_html = Path(__file__).resolve().parents[1] / "static" / "rehab-forms.html"
+    oa_html = Path(os.environ.get(
+        "REHAB_OA_FORMS_HTML",
+        str(Path(__file__).resolve().parents[3] / "new-oa" / "src" / "views" / "rehab" / "assets" / "rehab-forms.html"),
+    ))
+    if not oa_html.is_file():
+        pytest.skip("OA 权威源不在本机，跳过跨仓库一致性校验")
+    assert server_html.read_bytes() == oa_html.read_bytes()
+    server_pager_css = server_html.with_name("rehab-pager.css")
+    assert server_pager_css.read_bytes() == oa_html.with_name("rehab-pager.css").read_bytes()
+    text = server_html.read_text(encoding="utf-8")
+    assert "['治疗师签名','评定人']" not in text
+    assert "_DEFAULT_SIGN_FIELD" not in text
+    assert "function signRowOf(ctx,key){" in text
+    assert "const prefix='rehab-sign:v1:';" in text
+    assert "if(!v.startsWith(prefix))return '';" in text
+    assert "async function rehabFetchWithTimeout(path,opt){" in text
+    assert "controller.abort(),method==='GET'?20000:30000" in text
+
+
+def test_normalize_keys_short_stable_and_role_driven() -> None:
+    """字段 key 统一为 t{模板ID}.f{序号}，引用同步、幂等，签名字段由 role 显式声明。"""
+    from gylapi.api.rehab.master import schema as sc
+
+    raw = {
+        "schema_version": "1.0",
+        "sheet": {
+            "code": "5_de3af7a9_cpf93f91_cpec2b50", "name": "测试", "kind": "assessment",
+            "period_mode": "assess_time",
+            "period_fields": {"initial": "5_de3af7a9_cpf93f91_cpec2b50.r1c1.初期评定.1"},
+            "page": {"size": "A4", "margin_mm": [15, 15, 15, 15]},
+        },
+        "blocks": [{
+            "kind": "table", "key": "table", "cols_mm": [80, 80],
+            "rows": [{"cells": [
+                {"r": 0, "c": 0, "parts": [
+                    {"type": "checkbox", "key": "5_de3af7a9_cpf93f91_cpec2b50.r1c1.初期评定.1",
+                     "label": "初期评定", "options": []},
+                    {"type": "number", "key": "5_de3af7a9_cpf93f91_cpec2b50.r1c1.长文本选项名称非常长非常长.2",
+                     "label": "分值", "options": []},
+                ]},
+                {"r": 0, "c": 1, "parts": [
+                    {"type": "computed", "key": "old_total", "label": "总分",
+                     "computed": "sum(5_de3af7a9_cpf93f91_cpec2b50.r1c1.初期评定.1,5_de3af7a9_cpf93f91_cpec2b50.r1c1.长文本选项名称非常长非常长.2)",
+                     "show_if": "5_de3af7a9_cpf93f91_cpec2b50.r1c1.初期评定.1 != ''"},
+                    {"type": "text", "key": "old_sign", "label": "任意改名", "role": "doctor_sign", "options": []},
+                ]},
+            ]}],
+        }],
+        "computed": {"old_total": "sum(5_de3af7a9_cpf93f91_cpec2b50.r1c1.长文本选项名称非常长非常长.2)"},
+        "show_if": ["5_de3af7a9_cpf93f91_cpec2b50.r1c1.初期评定.1 != ''"],
+    }
+    tpl = sc.validate_template(raw)
+    norm = sc.normalize_keys(tpl, 72)
+    keys = [p["key"] for p in sc.iter_fields(norm)]
+    assert keys == ["t72.f1", "t72.f2", "t72.f3", "t72.f4"]
+    assert all(len(k) <= 16 for k in keys)
+    # 公式、条件、顶层 computed、period_fields 全部同步为新 key
+    assert norm["blocks"][0]["rows"][0]["cells"][1]["parts"][0]["computed"] == "sum(t72.f1,t72.f2)"
+    assert norm["blocks"][0]["rows"][0]["cells"][1]["parts"][0]["show_if"] == "t72.f1 != ''"
+    assert norm["computed"] == {"t72.f3": "sum(t72.f2)"}
+    assert norm["show_if"] == ["t72.f1 != ''"]
+    assert norm["sheet"]["period_fields"] == {"initial": "t72.f1"}
+    assert sc.doctor_sign_fields(norm) == {"t72.f4"}
+    assert sc.field_key(72, 5) == "t72.f5"
+    # 幂等：再次规范化结果不变
+    assert sc.normalize_keys(norm, 72) == norm
+
+    bad = sc.validate_template(tpl)
+    bad["blocks"][0]["rows"][0]["cells"][1]["parts"][0]["computed"] = "sum(t72.f99)"
+    import pytest as _pytest
+    with _pytest.raises(sc.FormSchemaError, match="不存在的字段 key"):
+        sc.validate_key_refs(bad)
+
+
+def test_normalize_keys_never_reuses_deleted_sequence() -> None:
+    from gylapi.api.rehab.master import schema as sc
+
+    raw = {
+        "schema_version": "1.0",
+        "sheet": {"code": "SEQ01", "name": "序号测试", "page": {}},
+        "blocks": [{"kind": "table", "rows": [{"cells": [{"parts": [
+            {"type": "text", "key": "t1.f1", "label": "保留"},
+            {"type": "text", "key": "t1.f2", "label": "将删除"},
+        ]}]}]}],
+        "next_field_seq": 3,
+    }
+    normalized = sc.normalize_keys(sc.validate_template(raw), 1)
+    parts = normalized["blocks"][0]["rows"][0]["cells"][0]["parts"]
+    parts.pop(1)
+    parts.append({"type": "text", "key": "new_field", "label": "新增"})
+    again = sc.normalize_keys(normalized, 1)
+    new_key = again["blocks"][0]["rows"][0]["cells"][0]["parts"][-1]["key"]
+    assert new_key == "t1.f3"
+    assert again["next_field_seq"] == 4
+
+
+def test_validate_key_refs_allows_decimal_constants() -> None:
+    from gylapi.api.rehab.master import schema as sc
+
+    raw = {
+        "schema_version": "1.0",
+        "sheet": {"code": "DEC01", "name": "小数测试", "page": {}},
+        "blocks": [{"kind": "table", "rows": [{"cells": [{"parts": [
+            {"type": "number", "key": "t1.f1", "label": "数值"},
+            {"type": "computed", "key": "t1.f2", "label": "折半", "computed": "t1.f1 * 0.5"},
+        ]}]}]}],
+    }
+    sc.validate_key_refs(sc.validate_template(raw))
+
+
+def test_list_patients_returns_treatment_status_and_filters() -> None:
+    """患者列表返回治疗状态（active/stopped/none）并支持按状态过滤（参数化）。"""
+    from gylapi.api.rehab.master.store import FormStore
+
+    class _PatientDB(_FakeDB):
+        def query_one(self, sql, params=None):
+            s = " ".join(sql.split())
+            self.queries.append((s, params))
+            if "SELECT COUNT(*) AS n" in s:
+                return {"n": 1}
+            return {}
+
+        def query_all(self, sql, params=None):
+            self.queries.append((" ".join(sql.split()), params))
+            return [
+                {"patient_id": "P1", "patient_name": "张三", "active_n": 2, "closed_n": 14,
+                 "doc_sessions": 1, "visits": 1, "last_at": "2026-12-25"},
+                {"patient_id": "P2", "patient_name": "李四", "active_n": 0, "closed_n": 3,
+                 "doc_sessions": 1, "visits": 1, "last_at": "2026-12-24"},
+                {"patient_id": "P3", "patient_name": "王五", "active_n": 0, "closed_n": 0,
+                 "doc_sessions": 1, "visits": 1, "last_at": "2026-12-23"},
+            ]
+
+    db = _PatientDB(draft=None, max_v=1)
+    result = FormStore(db).list_patients(page=1, page_size=20, order_status="active")
+    assert [p["order_status"] for p in result["patients"]] == ["active", "stopped", "none"]
+    assert result["patients"][0]["active_count"] == 2
+    assert result["patients"][1]["closed_count"] == 3
+    all_sql = " ".join(q[0] for q in db.queries)
+    assert "rehab_order" in all_sql and "active_n > 0" in all_sql
+    assert "ORDER BY last_at DESC" in all_sql

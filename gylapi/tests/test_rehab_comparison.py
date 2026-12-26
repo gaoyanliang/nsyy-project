@@ -1,4 +1,4 @@
-"""历次评估对比（R17）数据层测试：跨住院排序、Δ、数值提取、revision 去重。
+"""历次评估对比（R17）数据层测试：跨住院排序、数值提取、revision 去重、仅评定单。
 
 用轻量 fake DB 拦截 query_all/query_one，不依赖真实 MySQL。
 """
@@ -9,7 +9,7 @@ import json
 
 from gylapi.api.rehab import clinical_config as cfg
 from gylapi.api.rehab.record.comparison import ComparisonStore
-from gylapi.api.rehab.record.rules import change_semantics, resolve_direction
+from gylapi.api.rehab.record.rules import resolve_direction
 
 SCHEMA = {
     "sheet": {"code": "berg_scale", "name": "Berg平衡量表", "kind": "assessment"},
@@ -66,7 +66,7 @@ class FakeDB:
         return None
 
 
-def test_timeline_cross_visit_order_and_delta():
+def test_timeline_cross_visit_order():
     # 三次住院 + 同一住院内初期/中期，故意乱序放入，验证排序为 visit_seq→period→time
     records = [
         _record(4, "V3", 3, "", 1, {"berg.total": 48, "berg.item1": 3, "berg.note": "良好"},
@@ -84,11 +84,6 @@ def test_timeline_cross_visit_order_and_delta():
     assert data["total"] == 4
     # 顺序：住院1初期 → 住院1中期 → 住院2 → 住院3
     assert [p["record_id"] for p in data["points"]] == [1, 2, 3, 4]
-    # Δ：首个为 None，其余为较上次差值
-    assert data["points"][0]["delta"]["berg.total"] is None
-    assert data["points"][1]["delta"]["berg.total"] == 12
-    assert data["points"][2]["delta"]["berg.total"] == 8
-    assert data["points"][3]["delta"]["berg.total"] == 8
     # 期别标签与住院次数
     assert [p["period"] for p in data["points"]] == ["initial", "mid", "initial", ""]
     assert [p["visit_seq"] for p in data["points"]] == [1, 1, 2, 3]
@@ -175,9 +170,23 @@ def test_overview_no_n_plus_one():
     assert data["visits"][0]["assessment_count"] == 1
     assert data["visits"][4]["session_count"] == 6
     assert data["scales"][0]["sheet_code"] == "berg_scale"
+    assert all("$.sheet.kind" in sql and "'assessment'" in sql
+               for sql in db.all_sql if "DISTINCT t.sheet_code" in sql)
 
 
-# ---- R17 变化卡片：方向解析与语义 ----
+def test_timeline_queries_assessment_only():
+    """timeline 取记录时必须限定 sheet.kind='assessment'，排除治疗记录单。"""
+    sqls = []
+    class SpyDB(FakeDB):
+        def query_all(self, sql, params=None):
+            sqls.append(sql)
+            return super().query_all(sql, params)
+    ComparisonStore(SpyDB([])).timeline("P001", "berg_scale")
+    assert sqls
+    assert all("$.sheet.kind" in sql and "'assessment'" in sql for sql in sqls)
+
+
+# ---- R17 变化卡片：方向解析 ----
 
 def test_resolve_direction_field_over_sheet_and_unknown_is_neutral():
     # 量表级：Barthel 高分好、Ashworth 低分好
@@ -190,32 +199,7 @@ def test_resolve_direction_field_over_sheet_and_unknown_is_neutral():
     assert resolve_direction("", "", "") == cfg.DIRECTION_NEUTRAL
 
 
-def test_change_semantics_by_direction():
-    # 高分好：升=改善，降=需关注
-    up = change_semantics(cfg.DIRECTION_HIGHER, 5)
-    assert (up["semantics"], up["label"], up["arrow"], up["tone"]) == ("better", "改善", "↑", "good")
-    down = change_semantics(cfg.DIRECTION_HIGHER, -5)
-    assert (down["semantics"], down["label"], down["arrow"], down["tone"]) == ("worse", "需关注", "↓", "bad")
-    # 低分好：降=改善，升=需关注（箭头仍跟随数值方向，语义独立）
-    low_down = change_semantics(cfg.DIRECTION_LOWER, -3)
-    assert (low_down["semantics"], low_down["label"], low_down["arrow"], low_down["tone"]) == ("better", "改善", "↓", "good")
-    low_up = change_semantics(cfg.DIRECTION_LOWER, 3)
-    assert (low_up["semantics"], low_up["label"], low_up["arrow"], low_up["tone"]) == ("worse", "需关注", "↑", "bad")
-
-
-def test_change_semantics_neutral_flat_unknown():
-    # 未配置：只显示数值方向，不标好坏
-    neutral = change_semantics(cfg.DIRECTION_NEUTRAL, -2)
-    assert (neutral["semantics"], neutral["label"], neutral["arrow"], neutral["tone"]) == ("neutral", "变化", "↓", "muted")
-    flat = change_semantics(cfg.DIRECTION_HIGHER, 0)
-    assert (flat["semantics"], flat["label"], flat["arrow"]) == ("flat", "持平", "→")
-    unknown = change_semantics(cfg.DIRECTION_HIGHER, None)
-    assert (unknown["semantics"], unknown["label"], unknown["arrow"]) == ("unknown", "无可比", "·")
-    # 非法/NULL 方向统一按中性处理，绝不误判
-    assert change_semantics("bogus", 1)["semantics"] == "neutral"
-
-
-def test_timeline_carries_direction_and_semantics():
+def test_timeline_carries_direction():
     records = [
         _record(1, "V1", 1, "initial", 1, {"berg.total": 20}),
         _record(2, "V2", 2, "initial", 1, {"berg.total": 30}),
@@ -224,10 +208,6 @@ def test_timeline_carries_direction_and_semantics():
     total = next(f for f in data["fields"] if f["key"] == "berg.total")
     # Berg 平衡量表命中内置白名单 → 高分越好
     assert total["direction"] == cfg.DIRECTION_HIGHER
-    # 首个点无前值 → 无可比，不猜测
-    assert data["points"][0]["delta_semantics"]["berg.total"]["semantics"] == "unknown"
-    s = data["points"][1]["delta_semantics"]["berg.total"]
-    assert (s["semantics"], s["label"], s["arrow"], s["delta"]) == ("better", "改善", "↑", 10)
 
 
 def test_period_falls_back_to_form_assess_time_checkboxes():

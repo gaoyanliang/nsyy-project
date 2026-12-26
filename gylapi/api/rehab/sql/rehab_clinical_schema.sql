@@ -8,8 +8,8 @@
 --   visit_no    病人住院id —— 一次入院唯一，多次入院不同；
 --   visit_seq   住院次数 —— 第几次入院，用于时序排序与「第N次住院」展示。
 --
--- 表一览（13 张现行，均由本脚本定义；rehab_special_item 已废弃改常量见第 6 节、
--- rehab_assess_session 已废弃见第 8 节）：
+-- 表一览（现行 12 张，均由本脚本定义；历史废弃表 rehab_special_item / rehab_assess_session /
+-- rehab_treatment_cycle / rehab_treatment_log 不再建表，本脚本末尾统一幂等 DROP）：
 --   rehab_visit            住院就诊主数据（HIS 同步，含住院号/病人住院id/住院次数/科室/诊断）
 --   rehab_order            康复项目医嘱（幂等，长临/可空结束时间）
 --   rehab_sync_state       医嘱抓取增量游标
@@ -17,8 +17,8 @@
 --   rehab_assess_mapping   通用评定单科室+诊断映射表（13 份候选）
 --   rehab_assessment       评定单（通用一份 + 特殊命中各一份；特殊判定用常量，无配置表）
 --                          （阶段会话表已废弃：期别存 form_record.period，进度走 rehab_task）
---   rehab_treatment_cycle  长嘱记录单周期（临嘱无）
---   rehab_treatment_log    滚动治疗记录（历史导入/手动新增）
+--   治疗事实由治疗记录单（rehab_form_record, schema.sheet.kind='log'）承载，
+--   rehab_treatment_cycle / rehab_treatment_log 均已停用删除
 --   rehab_assignment       每日治疗分配（含 start_status）
 --   rehab_swap_request     未开始任务调换申请
 --   rehab_task             待办中心
@@ -148,6 +148,7 @@ CREATE TABLE IF NOT EXISTS rehab_care_plan (
     item_name VARCHAR(128) NOT NULL,
     start_at DATETIME NULL,
     end_at DATETIME NULL,
+    next_treat_at DATETIME NULL COMMENT '与患者约定下次治疗时间（执行完可改）',
     planned_sessions INT NOT NULL DEFAULT 0 COMMENT '预计次数（历史可估算，长嘱在院中为0）',
     done_sessions INT NOT NULL DEFAULT 0 COMMENT '已完成次数（执行记录累计）',
     done_days INT NOT NULL DEFAULT 0 COMMENT '有执行记录的不同日期数（R4/R7 分期依据）',
@@ -237,49 +238,14 @@ CREATE TABLE IF NOT EXISTS rehab_assessment (
 -- 新库不再建表；存量库若仍有 rehab_assess_session，确认无引用后可手动 DROP，本脚本不主动删除。
 
 -- ---------------------------------------------------------------------------
--- 9. 长嘱记录单周期（临嘱无）
+-- 9. （已移除）rehab_treatment_cycle 长嘱记录单周期表
+--     与执行明细表一并停用，治疗事实由治疗记录单承载。
 -- ---------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS rehab_treatment_cycle (
-    cycle_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-    plan_id BIGINT UNSIGNED NOT NULL,
-    seq INT NOT NULL DEFAULT 1 COMMENT '第几个周期',
-    start_date DATE NULL,
-    end_date DATE NULL,
-    record_session_id BIGINT UNSIGNED NULL COMMENT '对接 log 记录单 rehab_form_session',
-    status VARCHAR(16) NOT NULL DEFAULT 'open' COMMENT 'open/in_progress/closed',
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (cycle_id),
-    UNIQUE KEY uk_rehab_cycle_plan_seq (plan_id, seq),
-    KEY idx_rehab_cycle_status (status)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='长嘱治疗记录单周期';
 
 -- ---------------------------------------------------------------------------
--- 10. 滚动治疗记录（一条=一次治疗）
+-- 10. （已移除）rehab_treatment_log 执行明细表
+--     治疗事实只来自治疗记录单 rehab_form_record（kind=log），不再维护该表。
 -- ---------------------------------------------------------------------------
-CREATE TABLE IF NOT EXISTS rehab_treatment_log (
-    log_id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
-    cycle_id BIGINT UNSIGNED NOT NULL,
-    visit_no VARCHAR(64) NOT NULL DEFAULT '',
-    his_order_id VARCHAR(64) NOT NULL DEFAULT '',
-    patient_id VARCHAR(64) NOT NULL DEFAULT '' COMMENT '住院号',
-    treat_date DATE NOT NULL COMMENT '治疗/发生日期',
-    staff_id BIGINT UNSIGNED NULL,
-    content_json TEXT NULL COMMENT '记录内容 JSON（对应记录单行）',
-    form_record_id BIGINT UNSIGNED NULL COMMENT '对接 rehab_form_record.record_id',
-    source VARCHAR(16) NOT NULL COMMENT 'history_import=历史收费流水 manual=手动新增',
-    charge_item VARCHAR(128) NOT NULL DEFAULT '' COMMENT '收费项目',
-    exec_dept VARCHAR(128) NOT NULL DEFAULT '' COMMENT '执行科室（CSV 原始数据）',
-    charge_qty DECIMAL(10,2) NULL COMMENT '收费数量（同一医嘱/发生日期汇总）',
-    charge_unit VARCHAR(32) NOT NULL DEFAULT '' COMMENT '计价单位',
-    biller VARCHAR(64) NOT NULL DEFAULT '' COMMENT '计费人',
-    charge_date DATE NULL COMMENT '计费日期',
-    status VARCHAR(16) NOT NULL DEFAULT 'submitted' COMMENT 'draft/submitted/signed',
-    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (log_id),
-    UNIQUE KEY uk_rehab_tlog_source (visit_no, his_order_id, treat_date, biller),
-    KEY idx_rehab_tlog_cycle (cycle_id, treat_date),
-    KEY idx_rehab_tlog_patient (patient_id)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='滚动治疗记录（历史导入/手动新增）';
 
 -- ---------------------------------------------------------------------------
 -- 11. 每日治疗分配
@@ -299,7 +265,8 @@ CREATE TABLE IF NOT EXISTS rehab_assignment (
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (assign_id),
     KEY idx_rehab_assign_day (assign_date, staff_id),
-    KEY idx_rehab_assign_patient (patient_id, assign_date)
+    KEY idx_rehab_assign_patient (patient_id, assign_date),
+    UNIQUE KEY uk_rehab_assign_slot (assign_date, slot, patient_id, staff_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='每日治疗分配';
 
 -- ---------------------------------------------------------------------------
@@ -336,8 +303,14 @@ CREATE TABLE IF NOT EXISTS rehab_task (
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     finished_at DATETIME NULL,
     PRIMARY KEY (task_id),
+    active_key VARCHAR(160) GENERATED ALWAYS AS (
+        CASE WHEN status IN ('todo','doing')
+             THEN CONCAT_WS('|', type, source_type, source_id, assignee)
+             ELSE NULL END
+    ) STORED COMMENT '未完成待办的幂等键（仅 todo/doing 非空）',
     KEY idx_rehab_task_assignee (assignee, status, due_at),
-    KEY idx_rehab_task_source (source_type, source_id)
+    KEY idx_rehab_task_source (source_type, source_id),
+    UNIQUE KEY uk_rehab_task_active (active_key)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='康复待办中心';
 
 -- ---------------------------------------------------------------------------
@@ -355,9 +328,17 @@ CREATE TABLE IF NOT EXISTS rehab_sign_log (
     sign_data TEXT NULL COMMENT 'CA 签名返回 JSON（sign_ret/ts_sign_ret）',
     sign_time DATETIME NOT NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    revoked_at DATETIME NULL COMMENT '撤销时间：NULL=有效，非 NULL=已撤销（签名原文保留不删）',
+    revoked_by VARCHAR(64) NOT NULL DEFAULT '' COMMENT '撤销操作人',
+    sign_field VARCHAR(128) NOT NULL DEFAULT '' COMMENT '精确签名位 key，含动态行 #N',
+    biz_sn VARCHAR(64) NOT NULL DEFAULT '' COMMENT 'CA 云签业务流水号，失败重试复用',
+    attempt_no INT NOT NULL DEFAULT 1 COMMENT '同一签名位第几次签署',
+    sign_state VARCHAR(16) NOT NULL DEFAULT 'completed' COMMENT 'pending/completed/failed',
+    last_error VARCHAR(512) NOT NULL DEFAULT '',
     PRIMARY KEY (sign_id),
-    KEY idx_rehab_sign_biz (biz_type, biz_id),
-    KEY idx_rehab_sign_user (signer_type, user_id)
+    UNIQUE KEY uk_rehab_sign_attempt (biz_type, biz_id, signer_type, user_id, sign_field, attempt_no),
+    KEY idx_rehab_sign_user (signer_type, user_id),
+    KEY idx_rehab_sign_field (biz_type, biz_id, signer_type, sign_field, revoked_at, sign_state)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='康复医生/患者签名留痕';
 
 -- ---------------------------------------------------------------------------
@@ -381,3 +362,41 @@ CREATE TABLE IF NOT EXISTS rehab_treatment_item (
     KEY idx_rehab_treatment_item_name (item_name),
     KEY idx_rehab_treatment_item_enabled (enabled)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='康复治疗项目主数据';
+
+-- ---------------------------------------------------------------------------
+-- 存量库清理：移除已停用的执行明细表 rehab_treatment_log
+-- 治疗事实改由治疗记录单（rehab_form_record, kind=log）承载；先清空再删表。
+-- 用户已确认清空并删表（2026-12-25）。幂等可重复执行。
+-- ---------------------------------------------------------------------------
+SET @tlog_exists = (SELECT COUNT(*) FROM information_schema.TABLES
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'rehab_treatment_log');
+SET @sql = IF(@tlog_exists > 0, 'DROP TABLE rehab_treatment_log', 'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+-- 存量库清理：移除已停用的 rehab_treatment_cycle 表（治疗明细表停用后的配套表）
+SET @cycle_exists = (SELECT COUNT(*) FROM information_schema.TABLES
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'rehab_treatment_cycle');
+SET @sql = IF(@cycle_exists > 0, 'DROP TABLE rehab_treatment_cycle', 'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+-- ---------------------------------------------------------------------------
+-- 存量库清理：移除历史废弃表（不建新表、无代码读写；幂等可重复执行）
+--   rehab_special_item   特殊项目配置表 → 改用 clinical_config 常量
+--   rehab_assess_session 阶段会话表 → 期别存 form_record.period / 进度走 rehab_task
+--   rehab_batch          批次表 → 回填改按日期区间重建
+-- ---------------------------------------------------------------------------
+SET @dep_exists = (SELECT COUNT(*) FROM information_schema.TABLES
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'rehab_special_item');
+SET @sql = IF(@dep_exists > 0, 'DROP TABLE rehab_special_item', 'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @dep_exists = (SELECT COUNT(*) FROM information_schema.TABLES
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'rehab_assess_session');
+SET @sql = IF(@dep_exists > 0, 'DROP TABLE rehab_assess_session', 'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+
+SET @dep_exists = (SELECT COUNT(*) FROM information_schema.TABLES
+    WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'rehab_batch');
+SET @sql = IF(@dep_exists > 0, 'DROP TABLE rehab_batch', 'SELECT 1');
+PREPARE stmt FROM @sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+

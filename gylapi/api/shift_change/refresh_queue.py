@@ -32,12 +32,16 @@ from ...core.redis import (
     redis_client,
     release_lock,
 )
+from ..legacy import BusinessError
 
 logger = get_logger("gylapi.scs.refresh_queue")
 
 
-class RefreshCooldownError(RuntimeError):
-    """入队时冷却未过，拒绝继续投递（前端拿到 code=50000 + 提示文案）。"""
+class RefreshCooldownError(BusinessError):
+    """入队时冷却未过，拒绝继续投递（前端拿到 code=50000 + 提示文案）。
+
+    继承 BusinessError：属用户可预期的限流，服务端不记 ERROR/WARNING。
+    """
 
 
 STATUS_QUEUED = "queued"
@@ -132,7 +136,7 @@ def enqueue_refresh(payload: dict[str, Any]) -> str:
         if cooldown_key:
             release_lock(client, cooldown_key, cooldown_token)
         raise
-    logger.info("refresh_enqueued task_id=%s", task_id)
+    # 入队成功不打日志：task_id 已回给前端，worker 的 success/failed 才是关键节点。
     safe_inc(REFRESH_TOTAL, labels=("queued",))
     return task_id
 

@@ -150,16 +150,6 @@ def phase_count_from_days(done_days: int) -> int:
     return 3 if int(done_days or 0) >= cfg.ASSESS_DAYS_FOR_THREE_PHASE else 1
 
 
-def should_build_cycle(order_type: str) -> bool:
-    """长嘱建记录单周期，临嘱不建（R2/#1）。"""
-    return str(order_type or "") == cfg.ORDER_LONG
-
-
-def mid_due(done_days: int) -> bool:
-    """中期触发：执行天数达阈值（R7/#7）。"""
-    return int(done_days or 0) >= cfg.MID_ASSESS_DAYS
-
-
 def _split_keywords(raw: Any) -> tuple[str, ...]:
     if not raw:
         return ()
@@ -360,40 +350,3 @@ def resolve_direction(sheet_name: Any, field_key: Any, field_label: Any = "") ->
         if word and word in name:
             return cfg.SHEET_DIRECTION_SEEDS[word]
     return cfg.DIRECTION_NEUTRAL
-
-
-def change_semantics(direction: Any, delta: Any) -> dict[str, Any]:
-    """把分值变化翻译成临床语义（R17 变化卡片，颜色不单独表意）。
-
-    返回 direction / delta / semantics(better|worse|flat|neutral|unknown)
-    / label(改善|需关注|持平|变化|无可比) / arrow / tone(good|bad|muted)。
-    direction 非法统一按 neutral 处理；无可比数值不猜测。
-    """
-    direction = str(direction or cfg.DIRECTION_NEUTRAL)
-    if direction not in cfg.VALID_DIRECTIONS:
-        direction = cfg.DIRECTION_NEUTRAL
-    num: float | None = None
-    if delta is not None and delta != "":
-        try:
-            num = float(delta)
-        except (TypeError, ValueError):
-            num = None
-
-    base = {"direction": direction, "delta": num}
-    if num is None:
-        return {**base, "semantics": "unknown", "label": "无可比", "arrow": "·", "tone": "muted"}
-    if num == 0:
-        return {**base, "semantics": "flat", "label": "持平", "arrow": "→", "tone": "muted"}
-
-    up = num > 0
-    if direction == cfg.DIRECTION_NEUTRAL:
-        return {**base, "semantics": "neutral", "label": "变化",
-                "arrow": "↑" if up else "↓", "tone": "muted"}
-    better = up if direction == cfg.DIRECTION_HIGHER else not up
-    return {
-        **base,
-        "semantics": "better" if better else "worse",
-        "label": "改善" if better else "需关注",
-        "arrow": "↑" if up else "↓",
-        "tone": "good" if better else "bad",
-    }

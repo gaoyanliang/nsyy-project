@@ -1,7 +1,7 @@
-"""历次评估对比数据服务（R17，Phase 4，跨住院）。
+"""历次评估对比数据服务（R17，Phase 4，跨住院，仅评定单）。
 
-同一患者（住院号 patient_id）跨多次住院（visit_no/visit_seq）的同类量表
-（sheet_code）历次评定分数趋势。只读，不新增表、不改业务数据。
+同一患者（住院号 patient_id）跨多次住院（visit_no/visit_seq）的同类评定单
+（sheet_code）历次评定记录。只读，不新增表、不改业务数据。
 
 数据源：rehab_form_record（填写记录）+ rehab_form_template（schema/字段名）
        + rehab_form_session（visit_no）+ rehab_visit（visit_seq/入出院日期）。
@@ -16,9 +16,11 @@ from typing import Any
 
 from ....core.db import Database
 from .. import clinical_config as cfg
-from .rules import change_semantics, comparable_value, resolve_direction, to_float
+from .rules import comparable_value, resolve_direction, to_float
 
 _VALID_STATUS = ("submitted", "signed")
+# 仅纳入评定单（sheet.kind='assessment'），排除治疗记录单（log）等非评定量表
+_ASSESSMENT_ONLY = "JSON_UNQUOTE(JSON_EXTRACT(t.schema_json, '$.sheet.kind')) = 'assessment'"
 
 
 def _load(value: Any, default: Any) -> Any:
@@ -143,13 +145,14 @@ class ComparisonStore:
             "ORDER BY v.visit_seq ASC, v.admit_date ASC, v.visit_id DESC",
             (pid,),
         )
-        # 该患者出现过的量表（sheet_code），供页面下拉
+        # 该患者出现过的评定单（sheet_code），供页面下拉
         scales = self._db.query_all(
             "SELECT DISTINCT t.sheet_code, t.name AS sheet_name "
             "FROM rehab_form_record r "
             "JOIN rehab_form_session s ON s.session_id=r.session_id "
             "JOIN rehab_form_template t ON t.template_id=r.template_id "
             "WHERE s.patient_id=%s AND r.status IN ('submitted','signed') "
+            "AND " + _ASSESSMENT_ONLY + " "
             "ORDER BY t.sheet_code",
             (pid,),
         )
@@ -183,7 +186,7 @@ class ComparisonStore:
             "JOIN rehab_form_template t ON t.template_id=r.template_id "
             "LEFT JOIN rehab_visit v ON v.visit_no=s.visit_no AND v.patient_id=s.patient_id "
             "WHERE s.patient_id=%s AND t.sheet_code=%s "
-            "AND r.status IN ('submitted','signed') "
+            "AND r.status IN ('submitted','signed') AND " + _ASSESSMENT_ONLY + " "
             "ORDER BY s.visit_no, r.period, r.revision DESC",
             (str(patient_id), str(sheet_code)),
         )
@@ -202,7 +205,7 @@ class ComparisonStore:
         return list(best.values())
 
     def timeline(self, patient_id: str, sheet_code: str) -> dict[str, Any]:
-        """同一量表跨住院的趋势：按 visit_seq→period→时间排序，逐点带数值与 Δ。"""
+        """同一评定单跨住院的历次记录：按 visit_seq→period→时间排序，逐点带数值与方向。"""
         records = self._effective_records(patient_id, sheet_code)
         if not records:
             return {
@@ -235,11 +238,9 @@ class ComparisonStore:
         records.sort(key=sort_key)
 
         points: list[dict[str, Any]] = []
-        prev_values: dict[str, float] = {}
         for rec in records:
             values = _load(rec.get("values_json"), {}) or {}
             numeric: dict[str, Any] = {}
-            delta: dict[str, Any] = {}
             for f in fields:
                 key = f["key"]
                 val = values.get(key)
@@ -248,18 +249,6 @@ class ComparisonStore:
                     "value": num,
                     "raw": val if not comparable_value(val) else None,
                 }
-                if num is not None and key in prev_values:
-                    delta[key] = round(num - prev_values[key], 4)
-                else:
-                    delta[key] = None
-                if num is not None:
-                    prev_values[key] = num
-            semantics = {
-                key: change_semantics(
-                    field_map.get(key, {}).get("direction", cfg.DIRECTION_NEUTRAL), dv
-                )
-                for key, dv in delta.items()
-            }
             points.append({
                 "record_id": rec["record_id"],
                 "visit_no": rec["visit_no"],
@@ -274,8 +263,6 @@ class ComparisonStore:
                 "submitted_at": rec.get("submitted_at") or rec.get("updated_at"),
                 "sheet_name": rec.get("sheet_name") or "",
                 "numeric": numeric,
-                "delta": delta,
-                "delta_semantics": semantics,
             })
         return {
             "patient_id": str(patient_id),

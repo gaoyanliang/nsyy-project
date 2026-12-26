@@ -28,8 +28,8 @@ main{padding:14px 18px 40px}
 .panel{display:none}.panel.active{display:block}
 .designer{display:grid;grid-template-columns:150px minmax(520px,1fr) 270px;gap:12px;align-items:start}
 .card{background:#fff;border:1px solid var(--line);border-radius:8px;padding:12px}
-.palette{position:sticky;top:10px;max-height:calc(100vh - 24px);overflow:auto;z-index:3}
-.props{position:sticky;top:10px;max-height:calc(100vh - 24px);overflow-x:hidden;overflow-y:auto;min-width:0;z-index:3}
+.palette{position:sticky;top:var(--rehab-sticky-top,10px);max-height:calc(100vh - var(--rehab-sticky-top,10px) - 14px);overflow:auto;z-index:3}
+.props{position:sticky;top:var(--rehab-sticky-top,10px);max-height:calc(100vh - var(--rehab-sticky-top,10px) - 14px);overflow-x:hidden;overflow-y:auto;min-width:0;z-index:3}
 #props{min-width:0;overflow-x:hidden}
 .design-head{position:sticky;top:0;z-index:5;background:#fff;padding-bottom:6px;box-shadow:0 2px 6px rgba(15,23,42,.06)}
 .card h2{font-size:13px;font-weight:500;margin:0 0 10px;color:var(--muted)}
@@ -125,7 +125,7 @@ main{padding:14px 18px 40px}
 .chk{display:inline-flex;align-items:center;gap:2px;margin:1px 8px 1px 0;white-space:nowrap}
 .chk input{margin:0}
 /* 查看/预览/打印态：原生 disabled 勾选框的勾是浅灰、很不清楚。只针对只读态自绘成主题色实心勾（填单态无 disabled，不受影响）。 */
-input[type=checkbox]:disabled,input[type=radio]:disabled{appearance:none;-webkit-appearance:none;width:13px;height:13px;margin:0;border:1px solid var(--muted);background:#fff;position:relative;vertical-align:-2px;flex:none;cursor:default}
+input[type=checkbox]:disabled,input[type=radio]:disabled{appearance:none;-webkit-appearance:none;width:13px;height:13px;box-sizing:border-box;padding:0;margin:0;border:1px solid var(--muted);background:#fff;position:relative;vertical-align:-2px;flex:none;cursor:default}
 input[type=checkbox]:disabled{border-radius:3px}
 input[type=radio]:disabled{border-radius:50%}
 input[type=checkbox]:disabled:checked{background:var(--brand);border-color:var(--brand)}
@@ -363,7 +363,7 @@ table.list th{background:var(--bg);font-weight:500}
 .badge.custom{background:#f3e8ff;color:#7c3aed}
 tr.row-deleted td{opacity:.6}
 tr.row-deleted .tpl-name{text-decoration:line-through;color:var(--muted)}
-#toast{position:fixed;right:20px;bottom:20px;max-width:420px;padding:10px 14px;border-radius:6px;background:#fff;border:1px solid var(--line);box-shadow:0 4px 16px rgba(0,0,0,.08);display:none;z-index:99}
+#toast{position:fixed;right:20px;bottom:20px;max-width:560px;padding:10px 14px;border-radius:6px;background:#fff;border:1px solid var(--line);box-shadow:0 4px 16px rgba(0,0,0,.08);display:none;z-index:99;word-break:break-word;user-select:text}
 #toast.bad{border-color:var(--danger);color:var(--danger)}
 .print-area{background:#fff}
 @media print{
@@ -372,6 +372,10 @@ tr.row-deleted .tpl-name{text-decoration:line-through;color:var(--muted)}
   .print-area{position:absolute;left:0;top:0;width:100%;border:0;padding:0}
   .form-table td,.form-table th{border-color:#333}
 }
+/* 文书签名字段内联操作按钮：仅屏幕显示，打印隐藏 */
+.rehab-sign-act{display:inline-flex;align-items:center;margin-left:6px;padding:1px 8px;font-size:11px;line-height:18px;border:1px solid var(--brand);background:#fff;color:var(--brand);border-radius:4px;cursor:pointer;vertical-align:middle;white-space:nowrap}
+.rehab-sign-act:hover{background:var(--brand-soft)}
+@media print{.rehab-sign-act{display:none!important}}
 </style>
 <style id="doc-style">
 /* A4 文书样式：同一份 CSS 用于页面内预览和打印，确保所见即所得。 */
@@ -407,10 +411,28 @@ tr.row-deleted .tpl-name{text-decoration:line-through;color:var(--muted)}
 .paper .field{display:inline-block;margin:3px 6px;padding:2px 5px;border:1px dashed var(--brand);border-radius:3px;color:var(--brand);background:var(--brand-soft);font-size:11px}
 .paper .chk{display:inline-flex;align-items:center;gap:2px;margin:0 6px 0 0;white-space:nowrap;font-size:12px}
 .paper input.mini{width:64px;padding:1px 2px;border:0;border-bottom:1px solid #64748b;border-radius:0;font-size:12px}
-/* 编辑态日期时间控件：原生 datetime-local 有最小内容宽，窄列里 width:100% 会把 2026/11/03 08:30 截成 2026/11/03 0…。
-   给最小宽度保证完整显示，外层 .hist-paper-wrap/.preview-scroll 可横向滚动容纳。 */
-.paper input.mini[type=datetime-local]{min-width:165px;max-width:none}
-.paper input.mini[type=time]{min-width:105px;max-width:none}
+/* 记录单编辑态：表格始终约束在 A4 纸宽内（不撑破纸张、操作列不被裁掉），
+   日期/时间控件缩至列内完整显示，长文本换行后自动撑高；只读/打印态保持模板固定列宽、静态文本换行。 */
+.paper .log-table.editable{width:100%;table-layout:fixed}
+.paper .log-table.editable th,.paper .log-table.editable td{padding:4px 3px;font-size:10px;line-height:1.4}
+.paper .log-table.editable.cols-8 th:nth-child(1),.paper .log-table.editable.cols-8 td:nth-child(1){width:10%}
+.paper .log-table.editable.cols-8 th:nth-child(2),.paper .log-table.editable.cols-8 td:nth-child(2){width:13%}
+.paper .log-table.editable.cols-8 th:nth-child(3),.paper .log-table.editable.cols-8 td:nth-child(3){width:13%}
+.paper .log-table.editable.cols-8 th:nth-child(4),.paper .log-table.editable.cols-8 td:nth-child(4){width:18%}
+.paper .log-table.editable.cols-8 th:nth-child(5),.paper .log-table.editable.cols-8 td:nth-child(5){width:18%}
+.paper .log-table.editable.cols-8 th:nth-child(6),.paper .log-table.editable.cols-8 td:nth-child(6){width:12%}
+.paper .log-table.editable.cols-8 th:nth-child(7),.paper .log-table.editable.cols-8 td:nth-child(7){width:11%}
+.paper .log-table.editable.cols-8 th:nth-child(8),.paper .log-table.editable.cols-8 td:nth-child(8){width:5%}
+.paper .log-table.editable td>span[style]{display:block;min-width:0!important;max-width:100%}
+.paper .log-table.editable .chk{display:block;width:100%;margin:0;white-space:normal}
+.paper .log-table.editable input.mini,.paper .log-table.editable textarea.mini{display:block;width:100%;min-width:0;max-width:none;box-sizing:border-box;font-size:10px;padding:1px 0;border-bottom:1px solid #64748b}
+.paper .log-table.editable input.mini[type=date],.paper .log-table.editable input.mini[type=datetime-local],.paper .log-table.editable input.mini[type=time]{font-size:9px;padding:0}
+.paper .log-table.editable input::-webkit-calendar-picker-indicator{display:none}
+.paper .log-table.editable input::-webkit-datetime-edit{padding:0}
+.paper .log-table.editable textarea.mini{min-height:22px;field-sizing:content;resize:vertical;overflow:hidden}
+.paper .log-table.editable .rehab-sign-act{margin:2px 0 0;padding:1px 4px;font-size:10px;line-height:16px}
+.paper .log-table.editable .rehab-sign-img{max-height:22px;max-width:100%}
+.paper .log-table.editable button:not(.rehab-sign-act){padding:1px 4px;font-size:10px}
 .paper textarea.mini{width:100%;min-height:20px;border:0;border-bottom:1px solid #64748b;resize:vertical;font-size:12px}
 /* 只读/打印态：用静态文本替代原生控件，避免窄列里日期时间被截断、多行文本出现滚动条 */
 .view-field{display:inline-block;max-width:100%;min-height:18px;padding:1px 2px;border-bottom:1px solid #64748b;vertical-align:top;white-space:pre-wrap;word-break:break-word;line-height:1.45;color:var(--text)}
@@ -629,13 +651,13 @@ button:disabled:hover{border-color:var(--line);color:var(--text)}
 /* 模板列表：名称为主、编号为副 */
 .tpl-name{font-weight:600;color:var(--text)}
 .tpl-code{font-size:11px;color:var(--muted);background:var(--bg);padding:1px 6px;border-radius:8px}
-.tpl-remark{max-width:220px;color:var(--muted);font-size:12px}
+.tpl-remark{max-width:220px;color:var(--muted);font-size:12px}.tpl-creator{white-space:nowrap;color:var(--muted);font-size:12px}
 .tpl-time{white-space:nowrap;color:var(--muted);font-size:12px;font-variant-numeric:tabular-nums}
 .tpl-ops{white-space:nowrap}
 .tpl-ops button{padding:3px 8px;margin-right:3px;font-size:12px}
 /* 在线填单：左侧分步信息栏 + 右侧填写区 */
 .fill-layout{display:grid;grid-template-columns:270px minmax(0,1fr);gap:14px;align-items:start}
-.fill-side{position:sticky;top:10px}
+.fill-side{position:sticky;top:var(--rehab-sticky-top,10px);max-height:calc(100vh - var(--rehab-sticky-top,10px) - 14px);overflow-y:auto;z-index:2}
 .fill-side label{display:block;margin:7px 0 2px;color:var(--muted);font-size:12px}
 .fill-side input,.fill-side select{width:100%}
 .fill-step{display:flex;align-items:center;gap:6px;font-size:13px;color:var(--text);margin-bottom:2px}
@@ -728,6 +750,9 @@ button.primary{box-shadow:0 2px 6px rgba(31,111,235,.18)}
 .ph-tree-row tbody tr.ph-link:hover{background:var(--brand-soft)}
 .ph-tree-row .ph-caret{display:inline-block;width:14px;color:var(--brand);font-weight:600;transition:transform .15s}
 .ph-tree-row .ph-caret.open{transform:rotate(90deg)}
+.ph-tree-row .ph-caret-off{color:transparent;cursor:default}
+.ph-tree-row tbody tr.ph-link-static{cursor:default}
+.ph-tree-row tbody tr.ph-link-static:hover{background:inherit}
 .ph-tree-row tr.ph-child{background:#fbfdff}
 .ph-tree-row tr.ph-child td:first-child{padding-left:22px}
 .ph-tree-row tr.ph-grandchild{background:#f7fafd}
@@ -736,7 +761,47 @@ button.primary{box-shadow:0 2px 6px rgba(31,111,235,.18)}
 .ph-lvl.order{background:#e8f4ff;color:#1677c8}
 .ph-lvl.plan{background:#fff6e0;color:#b57a00}
 .ph-lvl.treat{background:#f3eefe;color:#7048b5}
+.ph-doc-inline{margin-top:2px;font-size:11px;color:var(--muted);line-height:1.4}
+.ph-doc-inline b{color:var(--brand);font-variant-numeric:tabular-nums}
 .ph-tree-empty{padding:6px 2px;color:var(--muted);font-size:12px}
+/* 住院就诊与治疗医嘱合并：临床档案式分组标题，主要就诊数据折叠也常驻可见 */
+#ph-orders{
+  --pv-accent:var(--brand);
+  --pv-accent-ink:#1554b8;
+  --pv-accent-soft:var(--brand-soft);
+  --pv-line:var(--line);
+  --pv-line-soft:#f6f9fd;
+  --pv-ink:var(--text);
+  --pv-muted:var(--muted);
+  --pv-faint:#9aa9bb;
+  --pv-surface:#fff;
+}
+#ph-orders .ph-visit-group{position:relative;border:1px solid var(--pv-line);border-left:3px solid var(--pv-line);border-radius:7px;margin-bottom:9px;background:var(--pv-surface);overflow:hidden;transition:border-color .15s,box-shadow .15s}
+#ph-orders .ph-visit-group.is-latest{border-left-color:var(--pv-accent)}
+#ph-orders .ph-visit-group.is-open{border-color:var(--pv-accent);border-left-color:var(--pv-accent)}
+#ph-orders .ph-visit-group.ph-hl{box-shadow:0 0 0 2px var(--pv-accent)}
+#ph-orders .ph-visit-grp-head{display:block;width:100%;padding:0;border:0;border-bottom:1px solid var(--pv-line);background:var(--pv-surface);cursor:pointer;text-align:left;font-size:12px;color:var(--pv-ink)}
+#ph-orders .ph-visit-group:not(.is-open) .ph-visit-grp-head{border-bottom:0}
+#ph-orders .ph-visit-group.is-latest .ph-visit-grp-head{background:linear-gradient(90deg,var(--pv-accent-soft) 0,var(--pv-line-soft) 48%,var(--pv-surface) 100%)}
+#ph-orders .ph-visit-grp-head:hover{background:var(--pv-accent-soft)}
+#ph-orders .ph-visit-grp-row1{display:flex;align-items:center;gap:8px;padding:9px 12px 7px}
+#ph-orders .ph-visit-grp-head .ph-doc-caret{display:inline-grid;place-items:center;width:18px;height:18px;flex:none;border:1px solid var(--pv-line);border-radius:50%;background:var(--pv-surface);color:var(--pv-accent);font-size:9px;font-style:normal;transition:transform .15s,border-color .15s}
+#ph-orders .ph-visit-group.is-open .ph-doc-caret{transform:rotate(90deg);border-color:var(--pv-accent)}
+#ph-orders .ph-visit-grp-seq{padding:2px 7px;border-radius:4px;background:var(--pv-line-soft);color:var(--pv-muted);font-size:11px;font-weight:600;white-space:nowrap}
+#ph-orders .ph-visit-group.is-latest .ph-visit-grp-seq{background:var(--pv-accent);color:var(--pv-surface)}
+#ph-orders .ph-visit-grp-title{font-weight:600;white-space:nowrap;color:var(--pv-accent-ink);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;letter-spacing:.2px}
+#ph-orders .ph-visit-grp-latest{padding:1px 6px;border-radius:3px;background:var(--pv-accent-soft);color:var(--pv-accent-ink);font-size:10px;font-weight:600;white-space:nowrap}
+#ph-orders .ph-visit-grp-admit{margin-left:auto;font-size:11px;color:var(--pv-muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+#ph-orders .ph-visit-grp-n{padding:2px 8px;border:1px solid var(--pv-line);border-radius:12px;background:var(--pv-surface);font-size:11px;color:var(--pv-muted);white-space:nowrap;font-variant-numeric:tabular-nums}
+#ph-orders .ph-visit-grp-n b{color:var(--pv-accent);font-weight:700}
+#ph-orders .ph-visit-grp-row2{display:flex;flex-wrap:wrap;align-items:baseline;gap:4px 16px;padding:6px 12px 8px 38px;background:var(--pv-line-soft);font-size:11px;color:var(--pv-ink)}
+#ph-orders .ph-visit-grp-row2 .vi-item{display:inline-flex;align-items:baseline;gap:4px;white-space:nowrap}
+#ph-orders .ph-visit-grp-row2 .vi-item i{font-style:normal;color:var(--pv-muted);font-size:10px}
+#ph-orders .ph-visit-grp-row2 .vi-item b{font-weight:600;font-variant-numeric:tabular-nums}
+#ph-orders .ph-visit-grp-row2 .vi-empty b{color:var(--pv-faint);font-weight:400}
+#ph-orders .ph-visit-grp-row2 .vi-diag{white-space:normal;flex:1 1 240px;min-width:0;line-height:1.45}
+.ph-grid details[data-ph-key="visits"]>summary .ph-visit-tip{margin-left:8px;font-size:11px;font-weight:400;color:var(--muted)}
+.ph-grid details[data-ph-key="visits"]>summary .ph-rec-toggle-all{margin-left:auto;border:1px solid var(--line);border-radius:12px;padding:2px 9px;font-weight:500}
 /* 历史患者：文书单据紧凑表格 + 类型过滤 */
 .ph-rec-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:6px}
 .ph-rec-head h3{margin:0;font-size:14px;font-weight:600}
@@ -744,24 +809,51 @@ button.primary{box-shadow:0 2px 6px rgba(31,111,235,.18)}
 .ph-rec-filter button{border:1px solid var(--line);background:#fff;border-radius:14px;padding:2px 9px;font-size:11px;color:var(--muted);cursor:pointer;white-space:nowrap}
 .ph-rec-filter button:hover{border-color:var(--brand);color:var(--brand)}
 .ph-rec-filter button.active{background:var(--brand-soft);border-color:var(--brand);color:var(--brand);font-weight:600}
-.ph-new-doc{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:9px 11px;border:1px solid var(--brand);border-radius:8px;background:var(--brand-soft);font-size:12px}
-.ph-new-doc label{display:inline-flex;align-items:center;gap:5px;color:var(--text)}
-.ph-new-doc select{max-width:260px;font-size:12px}
-.ph-new-doc .hint{margin-left:auto;color:var(--muted)}
-#ph-record-list{max-height:218px;overflow:auto;flex:none;border:1px solid var(--line);border-radius:8px;background:#fff}
-#ph-record-list .rec-table{width:100%;border-collapse:collapse;font-size:11px}
-#ph-record-list th{position:sticky;top:0;z-index:1;background:var(--bg);font-weight:600;text-align:left;white-space:nowrap}
-#ph-record-list th,#ph-record-list td{padding:5px 7px;border-bottom:1px solid var(--line2);vertical-align:middle}
+.ph-new-doc{position:fixed;inset:0;background:rgba(15,23,42,.45);display:none;align-items:center;justify-content:center;z-index:220}.ph-new-doc:not([hidden]){display:flex}.ph-new-doc[hidden],.ph-edit-banner[hidden]{display:none!important}
+.ph-new-doc .confirm-box{width:min(420px,calc(100vw - 32px));background:#fff;border-radius:10px;box-shadow:0 14px 42px rgba(15,23,42,.28);padding:20px 22px}
+.ph-new-doc .ph-new-field{display:block;margin:10px 0 0;font-size:12px;color:var(--text)}.ph-new-doc .ph-new-field[hidden]{display:none!important}.ph-new-doc .ph-new-field select{display:block;width:100%;max-width:none;margin-top:5px;font-size:13px}
+.ph-new-doc .ph-new-hint{margin:8px 0 0;color:var(--muted)}.ph-new-doc .confirm-actions{margin-top:16px}
+/* 文书单据：按住院次数分组折叠 + 组内分页（8 条/页），避免长列表下滑 */
+#ph-record-list{max-height:460px;overflow:auto;flex:none;border:1px solid var(--line);border-radius:8px;background:#fff}
+#ph-record-list .ph-doc-group-box{border-bottom:1px solid var(--line)}
+#ph-record-list .ph-doc-group-box:last-child{border-bottom:0}
+#ph-record-list .ph-doc-group{
+  width:100%;display:flex;align-items:center;gap:8px;padding:7px 10px;border:0;
+  background:var(--bg);cursor:pointer;text-align:left;font-size:12px;color:var(--text);
+  position:sticky;top:0;z-index:2;border-bottom:1px solid var(--line)
+}
+#ph-record-list .ph-doc-group:hover{background:var(--brand-soft)}
+#ph-record-list .ph-doc-group .ph-doc-caret{display:inline-block;width:12px;color:var(--brand);font-style:normal;transition:transform .15s}
+#ph-record-list .ph-doc-group-box.is-open .ph-doc-caret{transform:rotate(90deg)}
+#ph-record-list .ph-doc-grp-title{font-weight:600;white-space:nowrap}
+#ph-record-list .ph-doc-grp-date{font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+#ph-record-list .ph-doc-grp-n{margin-left:auto;font-size:11px;color:var(--muted);white-space:nowrap}
+#ph-record-list .ph-doc-grp-n b{color:var(--brand);font-variant-numeric:tabular-nums}
+#ph-record-list .rec-table{width:100%;border-collapse:collapse;font-size:11px;table-layout:fixed}
+#ph-record-list th{position:sticky;top:31px;z-index:1;background:#f7f9fc;font-weight:600;text-align:left;white-space:nowrap;color:var(--muted)}
+#ph-record-list th,#ph-record-list td{padding:5px 7px;border-bottom:1px solid var(--line2);vertical-align:middle;overflow:hidden;text-overflow:ellipsis}
 #ph-record-list tbody tr{cursor:pointer}
 #ph-record-list tbody tr:hover{background:var(--brand-soft)}
-#ph-record-list tbody tr.active{background:var(--brand-soft);border-left:2px solid var(--brand)}
-#ph-record-list .rec-title{max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;color:var(--text)}
-#ph-record-list .rec-sub{max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)}
+#ph-record-list tbody tr.active{background:var(--brand-soft);box-shadow:inset 3px 0 0 var(--brand)}
+#ph-record-list .rec-title{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600;color:var(--text)}
+#ph-record-list .rec-sub{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-variant-numeric:tabular-nums;margin-top:2px}
+#ph-record-list .rec-items{display:flex;gap:3px;flex-wrap:nowrap;overflow:hidden}
+#ph-record-list .rec-item{display:inline-block;padding:1px 5px;border-radius:4px;background:#edf3fa;color:#24527d;font-size:10px;white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+#ph-record-list .rec-item.more{background:var(--bg);color:var(--muted)}
+#ph-record-list .rec-count{white-space:nowrap;font-variant-numeric:tabular-nums;color:var(--text)}
+#ph-record-list .rec-count b{color:var(--brand);font-size:12px}
+#ph-record-list .rec-period{white-space:nowrap;color:var(--text)}
 #ph-record-list .rec-time{white-space:nowrap;color:var(--muted);font-variant-numeric:tabular-nums}
-#ph-record-list .rec-status{white-space:nowrap}
-#ph-record-list .rec-status.ok{color:var(--ok)}
+#ph-record-list .rec-status{white-space:nowrap;color:var(--ok)}
 #ph-record-list .rec-status.warn{color:var(--warn)}
 #ph-record-list .rec-op{white-space:nowrap;text-align:right}
+#ph-record-list .ph-doc-pager{display:flex;align-items:center;justify-content:flex-end;gap:8px;padding:5px 10px;background:#fafcff;font-size:11px;color:var(--muted)}
+#ph-record-list .ph-doc-pager button{border:1px solid var(--line);background:#fff;border-radius:4px;padding:2px 8px;font-size:11px;color:var(--text);cursor:pointer}
+#ph-record-list .ph-doc-pager button:hover:not(:disabled){border-color:var(--brand);color:var(--brand)}
+#ph-record-list .ph-doc-pager button:disabled{opacity:.45;cursor:not-allowed}
+.ph-rec-toggle-all{border:0;background:transparent;color:var(--brand);font-size:11px;cursor:pointer;white-space:nowrap;padding:2px 4px}
+.ph-rec-toggle-all:hover{text-decoration:underline}
+.ph-todo-banner{margin:0 0 10px;padding:8px 12px;border:1px solid #f5c26b;border-radius:8px;background:#fff8e8;color:#8a5a00;font-size:12px}.ph-todo-banner[hidden]{display:none!important}.ph-todo-banner button{margin-left:6px;padding:2px 8px;border:1px solid #f5c26b;border-radius:5px;background:#fff;color:#8a5a00;cursor:pointer;font-size:11px}.ph-todo-list{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:6px;padding-top:6px;border-top:1px dashed #f0d9a8}.ph-todo-item{white-space:nowrap}.ph-todo-item b{color:#8a5a00}.ph-todo-item i{font-style:normal;color:#b08400;font-size:11px}
 .ph-edit-btn{border:1px solid var(--brand);background:#fff;color:var(--brand);border-radius:5px;padding:2px 9px;font-size:11px;cursor:pointer;white-space:nowrap}
 .ph-edit-btn:hover{background:var(--brand-soft)}
 .ph-edit-banner{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;border:1px solid var(--brand);border-radius:8px;background:var(--brand-soft);font-size:12px}
@@ -778,13 +870,11 @@ button.primary{box-shadow:0 2px 6px rgba(31,111,235,.18)}
 .ph-table th,.ph-table td{border:1px solid var(--line);padding:5px 7px;text-align:left;vertical-align:top;word-break:break-word}
 .ph-table th{background:var(--bg);font-weight:600;white-space:nowrap}
 .ph-table td.ph-diag{max-width:170px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.ph-anomaly{display:inline-block;font-size:11px;line-height:1.4;padding:1px 6px;border-radius:9px;background:#fff7ed;color:var(--warn);white-space:normal}
-.ph-table-wrap{overflow:auto}
-.ph-table-pager{display:flex;align-items:center;justify-content:flex-end;gap:6px;margin-top:6px;font-size:11px;color:var(--muted)}
-.ph-table-pager button{border:1px solid var(--line);background:#fff;border-radius:5px;padding:2px 8px;font-size:11px;color:var(--text);cursor:pointer}
-.ph-table-pager button:hover:not(:disabled){border-color:var(--brand);color:var(--brand)}
-.ph-table-pager button:disabled{opacity:.45;cursor:not-allowed}
 .ph-empty{color:var(--muted);font-size:12px;padding:6px 0}
+.ph-st{display:inline-block;padding:1px 7px;border-radius:9px;font-size:11px;white-space:nowrap;line-height:1.5}
+.ph-st-active{background:#e7f6ec;color:#1a7f3c;border:1px solid #bfe6cc}
+.ph-st-stopped{background:#f1f3f6;color:#7a8494;border:1px solid #dde2ea}
+.ph-st-none{background:#fbf6ea;color:#a07a3a;border:1px solid #f0e2c2}
 .ph-period{font-size:10px;padding:1px 6px;border-radius:8px;background:#fff3e8;color:#c56a00;white-space:nowrap;flex:0 0 auto}
 /* 历史患者：分页列表 + 单据分组 */
 .ph-pager{display:flex;align-items:center;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin-top:8px;font-size:12px;color:var(--muted)}
@@ -877,7 +967,7 @@ button.primary{box-shadow:0 2px 6px rgba(31,111,235,.18)}
   <a href="/rehab-board">返回康复排班</a>
   <span class="spacer"></span>
   <label for="operator">操作人</label>
-  <input id="operator" style="width:120px" value="刘春敏">
+  <input id="operator" style="width:120px">
 </header>
 <nav class="tabs">
   <div class="tab active" data-tab="design">模板设计</div>
@@ -1061,7 +1151,7 @@ button.primary{box-shadow:0 2px 6px rgba(31,111,235,.18)}
       <select id="session-select" style="display:none"><option value="">选择会话</option></select>
       <div class="fill-step" style="margin-top:16px"><span class="step-no">2</span><b>选择单据</b></div>
       <label>已发布单据 <select id="fill-template"><option value="">选择单据</option></select></label>
-      <label>填写阶段 <select id="fill-stage"><option value="">选择阶段</option></select></label>
+      <!-- 填写阶段选择已移除：阶段由模板/期别自动确定 -->
       <div id="period-picker" style="display:none;margin-top:8px">
         <div class="hint" style="margin-bottom:4px">评定时间（同一单据分三份填写，各自独立保存/提交/签名）</div>
         <div class="period-tabs" id="period-tabs">
@@ -1070,20 +1160,17 @@ button.primary{box-shadow:0 2px 6px rgba(31,111,235,.18)}
           <button type="button" data-period="final">末期评定</button>
         </div>
       </div>
-      <button id="btn-load-record" style="width:100%;margin-top:6px">载入已有记录</button>
+      <!-- 载入已有记录按钮已移除：选择模板时自动载入 -->
       <button id="btn-history" style="width:100%;margin-top:6px">查看历史</button>
       <button id="btn-edit-log-struct" style="width:100%;margin-top:6px;display:none">编辑表头与记录列</button>
       <p id="log-struct-hint" class="hint" style="margin-top:6px;display:none">记录单可直接改上方表头字段与下方记录列；保存后新单据用新结构，历史单子保持原样。</p>
-      <div class="fill-step" style="margin-top:16px"><span class="step-no">3</span><b>保存与提交</b></div>
-      <div class="row" style="gap:6px;margin-top:4px">
-        <button id="btn-fill-save" style="flex:1">保存填写</button>
-        <button id="btn-fill-submit" class="primary" style="flex:1">提交</button>
-      </div>
-      <button id="btn-fill-sign" style="width:100%;margin-top:6px">标记已签名</button>
+      <div class="fill-step" style="margin-top:16px"><span class="step-no">3</span><b>保存填写</b></div>
+      <button id="btn-fill-save" class="primary" style="width:100%">保存填写</button>
+      <p class="hint" style="margin-top:4px">在单据签名位直接签名（自动保存）</p>
       <p id="record-info" class="hint" style="margin-top:8px">尚未选择记录</p>
     </aside>
     <div class="fill-main">
-      <div class="fill-main-head"><b>单据填写区</b><span class="hint">按 A4 版式渲染，填写后保存或提交</span><button id="btn-history-main" class="primary">历史单子</button></div>
+      <div class="fill-main-head"><b>单据填写区</b><span class="hint">按 A4 版式渲染，填写后保存，再在签名位签名</span><button id="btn-history-main" class="primary">历史单子</button></div>
       <div id="fill-edit-banner" class="ph-edit-banner" hidden style="margin-bottom:8px">
         <span data-edit-desc></span>
         <button type="button" class="ghost" id="btn-exit-edit" style="margin-left:auto;height:26px;font-size:11px">退出编辑</button>
@@ -1095,7 +1182,7 @@ button.primary{box-shadow:0 2px 6px rgba(31,111,235,.18)}
 <section class="panel" id="panel-templates">
   <div class="card"><div class="row"><button id="btn-refresh">刷新模板列表</button><label class="chk" style="margin-left:14px"><input type="checkbox" id="show-deleted"> 显示已删除</label><label style="margin-left:14px">类型 <select id="tpl-type-filter"><option value="">全部</option><option value="his">HIS 导入</option><option value="custom">自定义</option></select></label><span class="hint">名称/备注/类型可直接改（不产生新版本）；发布新版本后旧记录仍按旧版渲染；删除为软删除，可恢复</span></div>
     <div id="tpl-stats" class="tpl-stats"></div>
-    <table class="list"><thead><tr><th>单据名称</th><th>类型</th><th>单据编号</th><th>版本</th><th>状态</th><th>字段数</th><th>备注</th><th>创建时间</th><th>编辑时间</th><th>操作</th></tr></thead><tbody id="template-rows"></tbody></table>
+    <table class="list"><thead><tr><th>文书单据名称</th><th>类型</th><th>版本</th><th>状态</th><th>字段数</th><th>备注</th><th>创建人</th><th>创建时间</th><th>编辑时间</th><th>操作</th></tr></thead><tbody id="template-rows"></tbody></table>
     <div id="template-pager" class="rp-pager"></div>
   </div>
   <div id="tpl-edit-box" class="card" style="margin-top:10px;display:none">
@@ -1117,7 +1204,8 @@ button.primary{box-shadow:0 2px 6px rgba(31,111,235,.18)}
   <div id="ph-list-view">
     <div class="card" style="margin-bottom:10px">
       <div class="row" style="flex-wrap:wrap;gap:8px">
-        <label>搜索 <input id="ph-keyword" style="width:210px" placeholder="姓名 / 患者编号（留空看全部）"></label>
+        <label>搜索 <input id="ph-keyword" style="width:210px" placeholder="姓名 / 患者编号（留空看全部）"></label><label>治疗项目 <select id="ph-item" style="width:180px"><option value="">全部项目</option></select></label>
+        <label>治疗状态 <select id="ph-order-status" style="width:130px"><option value="">全部状态</option><option value="active">治疗中</option><option value="stopped">已结束</option><option value="none">无医嘱</option></select></label>
         <label>入院日期 <input type="date" id="ph-admit-from" style="width:150px"> 至 <input type="date" id="ph-admit-to" style="width:150px"></label>
         <button id="ph-search" class="primary">查询</button>
         <button id="ph-reset" class="ghost">重置</button>
@@ -1133,10 +1221,9 @@ button.primary{box-shadow:0 2px 6px rgba(31,111,235,.18)}
       <h3 id="ph-detail-title">患者详情</h3>
       <span id="ph-detail-meta" class="ph-detail-meta"></span>
     </div>
-    <div id="ph-stats" class="ph-stats"></div>
+    <div id="ph-todo-banner" class="ph-todo-banner" hidden></div><div id="ph-stats" class="ph-stats"></div>
     <div id="ph-grid" class="ph-grid">
-      <details class="card" open data-ph-key="visits"><summary>住院就诊 <span id="ph-visits-n" class="hint"></span></summary><div class="ph-body" id="ph-visits"></div></details>
-      <details class="card" open data-ph-key="orders"><summary>治疗医嘱 <span id="ph-orders-n" class="hint"></span><span class="hint" style="margin-left:8px;font-weight:400">点开一条医嘱查看其下治疗计划</span></summary><div class="ph-body" id="ph-orders"></div></details>
+      <details class="card" open data-ph-key="visits"><summary>住院就诊与治疗医嘱 <span id="ph-visits-n" class="hint"></span><span id="ph-orders-n" class="hint"></span><span class="ph-visit-tip">按住院就诊分组，点开医嘱查看其下治疗计划</span><button type="button" id="ph-visit-toggle-all" class="ph-rec-toggle-all">展开全部</button></summary><div class="ph-body" id="ph-orders"></div></details>
       <div class="card ph-rec">
         <div class="ph-rec-head">
           <h3>文书单据 <span id="ph-records-n" class="hint"></span></h3>
@@ -1145,14 +1232,15 @@ button.primary{box-shadow:0 2px 6px rgba(31,111,235,.18)}
             <button type="button" data-ph-filter="all" class="active">全部</button>
             <button type="button" data-ph-filter="assessment">评定单</button>
             <button type="button" data-ph-filter="log">记录单</button>
+            <button type="button" id="ph-rec-toggle-all" class="ph-rec-toggle-all">展开全部</button>
           </div>
         </div>
         <div id="ph-new-doc" class="ph-new-doc" hidden>
-          <label>单据模板 <select id="ph-new-tpl"><option value="">选择模板（已发布）</option></select></label>
-          <label id="ph-new-period-wrap" hidden>期别 <select id="ph-new-period"><option value="initial">初期评定</option><option value="mid">中期评定</option><option value="final">末期评定</option></select></label>
-          <button type="button" id="ph-new-start" class="primary" style="height:26px;font-size:12px">开始填写</button>
-          <button type="button" id="ph-new-cancel" class="ghost" style="height:26px;font-size:12px">取消</button>
-          <span id="ph-new-hint" class="hint"></span>
+          <div class="confirm-box"><div class="confirm-title">新增单据</div><div class="confirm-msg" id="ph-new-hint"></div>
+          <label class="ph-new-field">单据模板 <select id="ph-new-tpl"><option value="">选择模板（已发布）</option></select></label>
+          <div id="ph-new-period-wrap" hidden></div>
+          <div class="confirm-actions"><button type="button" id="ph-new-cancel" class="ghost">取消</button>
+          <button type="button" id="ph-new-start" class="primary">开始填写</button></div></div>
         </div>
         <div id="ph-record-list"></div>
         <div id="ph-info" class="hint">点选一条单据，按当时模板版本原样查看（只读）。</div>
@@ -1170,12 +1258,11 @@ button.primary{box-shadow:0 2px 6px rgba(31,111,235,.18)}
       <div class="ph-body" style="padding:0 12px 12px">
         <div class="cmp-toolbar">
           <div class="cmp-toolbar-row">
-            <label>选择量表 <select id="cmp-scale"><option value="">加载中…</option></select></label>
+            <label>选择评定单 <select id="cmp-scale" disabled><option value="">展开后加载…</option></select></label>
             <span class="hint">Δ 按内置分值方向着色：绿色改善 / 红色需关注 / 灰色持平</span>
           </div>
           <div class="cmp-tabs">
-            <button type="button" data-cmp-view="trend" class="on">分数趋势对比</button>
-            <button type="button" data-cmp-view="change">变化卡片</button>
+            <button type="button" data-cmp-view="change" class="on">变化卡片</button>
             <button type="button" data-cmp-view="pair">单据并排对照</button>
           </div>
         </div>
@@ -1647,7 +1734,28 @@ $('confirm-modal').addEventListener('click',e=>{if(e.target===$('confirm-modal')
 window.alert=msg=>askConfirm(String(msg==null?'':msg),'提示');
 window.confirm=msg=>askConfirm(String(msg==null?'':msg),'确认');
 window.prompt=(msg,def)=>askPrompt(String(msg==null?'':msg),'输入',def);
-const state={operator:'刘春敏',editingRecordId:0,files:[],draftSheets:[],draft:null,draftHash:'',draftType:'',selected:null,multi:[],anchor:null,fillValues:{},fillTemplate:null,activeStage:'',activePeriod:'',session:null,record:null,templates:[],undoStack:[],redoStack:[],propTab:'field',fieldFacet:'show',sortables:[],
+// 登录人：SFC 宿主注入 __REHAB_OPERATOR__，后端托管页取 OA sessionStorage；不再兜底固定人名。
+function loginOperator(){
+  const host=(typeof window!=='undefined'&&window.__REHAB_OPERATOR__)||'';
+  const sess=(typeof sessionStorage!=='undefined'&&sessionStorage.getItem('name'))||'';
+  return String(host||sess||'').trim();
+}
+let _bootstrapLoaded=false,_importFilesLoaded=false,_prefsLoaded=false;
+async function ensureBootstrap(){
+  if(_bootstrapLoaded)return;
+  _bootstrapLoaded=true;
+  try{await refreshBootstrap();}catch(e){_bootstrapLoaded=false;}
+}
+async function loadImportFiles(){
+  if(_importFilesLoaded)return;
+  _importFilesLoaded=true;
+  try{
+    const data=await api(q('/rehab/forms/import/list',{operator:state.operator}));
+    state.files=data.files||[];
+    $('import-file').innerHTML='<option value="">选择 docx 原单</option>'+state.files.map(f=>'<option>'+esc(f)+'</option>').join('');
+  }catch(e){_importFilesLoaded=false;$('import-warn').textContent='docx 列表读取失败：'+e.message;}
+}
+const state={operator:loginOperator(),editingRecordId:0,files:[],draftSheets:[],draft:null,draftHash:'',draftType:'',selected:null,multi:[],anchor:null,fillValues:{},fillTemplate:null,activeStage:'',activePeriod:'',session:null,record:null,templates:[],undoStack:[],redoStack:[],propTab:'field',fieldFacet:'show',sortables:[],
   localKey:'rehab_forms_design_autosave',savedSnap:'',lastLocalSnap:'',lastAutoSaveAt:0,autosaving:false,
   partMulti:[],partAnchor:null,partClipboard:[],copyMode:'stage',copySrcBlock:-1,copyDstBlock:-1,copyRows:null,copyHighlightOn:false,qbSuspended:false,
   boxSelect:false,boxDrag:null,dragCopyMulti:false,dragCopyRefs:[],
@@ -1656,8 +1764,8 @@ const state={operator:'刘春敏',editingRecordId:0,files:[],draftSheets:[],draf
   // 患者详情原地编辑/新建标记：为 true 时控件不按阶段降级为只读（整单可改）。
   phDocEdit:false,phDocNew:null};
 const FIELD_NAMES={text:'文本填空',textarea:'多行文本',number:'数值',date:'日期（年月日）',datetime:'日期时间（到分）',time:'时间（时分秒）',datetime_sec:'日期时间（年月日 时分秒）',checkbox:'勾选框',check_other:'其它（勾选后填写）',radio:'单选组',radio_result:'单选·结果式',select:'下拉框',signature:'签名',image:'图片上传',figure:'固定图文',score:'评分',computed:'自动计算',computed_grade:'自动分级'};
-const STAGE_NAMES={initial:'初期康复评定',mid:'中期康复评定',final:'末期康复评定'};
-const PERIOD_NAMES={initial:'初期评定',mid:'中期评定',final:'末期评定'};
+const STAGE_NAMES={initial:'初期康复评定',mid:'中期康复评定',final:'末期康复评定',assess_initial:'初期康复评定',assess_mid:'中期康复评定',assess_final:'末期康复评定'};
+const PERIOD_NAMES={initial:'初期评定',mid:'中期评定',final:'末期评定',assess_initial:'初期评定',assess_mid:'中期评定',assess_final:'末期评定'};
 // 分期单：一份模板按「评定时间」分初期/中期/末期三份独立记录。
 function isPeriodMode(tpl){return !!(tpl&&tpl.sheet&&tpl.sheet.period_mode==='assess_time');}
 // 按所选期别勾上单据里的「评定时间」勾选框（其余两期取消），让打印版式体现期别。
@@ -1667,6 +1775,8 @@ function applyPeriodValues(values,tpl,period){
   Object.keys(PERIOD_NAMES).forEach(p=>{if(pf[p])out[pf[p]]=(p===period);});
   return out;
 }
+// 反向：从单据里「评定时间」的勾选反推期别（数据库 period 以此为准）。
+function detectPeriodFromValues(values,tpl){const pf=(tpl&&tpl.sheet&&tpl.sheet.period_fields)||{};for(const p of ['initial','mid','final']){if(pf[p]&&values&&values[pf[p]])return p;}return '';}
 // 预设字段库（前端常量，不落库）：id/名称/类型/默认标签/默认选项/图标。
 const PRESET_LIBRARY=[
   {group:'控件与结构',items:[
@@ -1764,21 +1874,17 @@ function persistPresetPref(key,value){
 }
 // 从后端加载共享预设，失败时回退本地缓存。返回 Promise。
 async function loadPresetPrefs(){
+  _prefsLoaded=true;
   const cur=cachePresetPrefs();
-  const localFav=presetFavorites(),localOv=presetOverrides(),localRows=commonRows();
-  cur.favorites=localFav;cur.overrides=localOv;cur.commonRows=localRows;
-  try{
-    const fav=await api(q('/rehab/forms/preset/pref',{key:'favorite'}));
-    if(Array.isArray(fav))cur.favorites=fav;
-  }catch(e){}
-  try{
-    const ov=await api(q('/rehab/forms/preset/pref',{key:'score_override'}));
-    if(ov&&typeof ov==='object'&&!Array.isArray(ov))cur.overrides=ov;
-  }catch(e){}
-  try{
-    const rows=await api(q('/rehab/forms/preset/pref',{key:'common_rows'}));
-    if(Array.isArray(rows))cur.commonRows=rows;
-  }catch(e){}
+  cur.favorites=presetFavorites();cur.overrides=presetOverrides();cur.commonRows=commonRows();
+  const [fav,ov,rows]=await Promise.allSettled([
+    api(q('/rehab/forms/preset/pref',{key:'favorite'})),
+    api(q('/rehab/forms/preset/pref',{key:'score_override'})),
+    api(q('/rehab/forms/preset/pref',{key:'common_rows'}))
+  ]);
+  if(fav.status==='fulfilled'&&Array.isArray(fav.value))cur.favorites=fav.value;
+  if(ov.status==='fulfilled'&&ov.value&&typeof ov.value==='object'&&!Array.isArray(ov.value))cur.overrides=ov.value;
+  if(rows.status==='fulfilled'&&Array.isArray(rows.value))cur.commonRows=rows.value;
   renderFieldLibrary();
 }
 function presetToggleFav(id){
@@ -1964,12 +2070,20 @@ function toast(msg,bad,action){
   const t=$('toast');t.innerHTML='';
   const span=document.createElement('span');span.textContent=msg;t.appendChild(span);
   if(action){const btn=document.createElement('button');btn.type='button';btn.className='toast-action';btn.textContent=action.label;btn.addEventListener('click',()=>{t.style.display='none';action.fn();});t.appendChild(btn);}
-  t.className=bad?'bad':'';t.style.display='block';clearTimeout(t._timer);t._timer=setTimeout(()=>t.style.display='none',4200);
+  t.className=bad?'bad':'';t.style.display='block';clearTimeout(t._timer);t._timer=setTimeout(()=>t.style.display='none',bad?15000:4200);
+}
+async function rehabFetchWithTimeout(path,opt){
+  const controller=new AbortController();
+  const method=String((opt&&opt.method)||'GET').toUpperCase();
+  const timer=setTimeout(()=>controller.abort(),method==='GET'?20000:30000);
+  try{return await fetch(path,Object.assign({},opt||{},{signal:controller.signal}));}
+  catch(e){if(e&&e.name==='AbortError')throw new Error('请求超时，请稍后重试');throw e;}
+  finally{clearTimeout(timer);}
 }
 async function api(path,payload,method){
-  const opt={method:method||(payload?'POST':'GET'),headers:{'Content-Type':'application/json'}};
+  const m=method||(payload?'POST':'GET');const opt=(m==='GET'||m==='HEAD')?{method:m}:{method:m,headers:{'Content-Type':'application/json'}};
   if(payload)opt.body=JSON.stringify(payload);
-  const resp=await fetch(path,opt);
+  const resp=await rehabFetchWithTimeout(path,opt);
   if(!resp.ok)throw new Error('HTTP '+resp.status);
   const body=await resp.json();
   if(body.code!==20000)throw new Error(body.res||'请求失败');
@@ -2226,10 +2340,81 @@ function formatFieldViewText(p,value){
   }
   return raw;
 }
+// 签名值是服务端独占的受信格式：rehab-sign:v1:<图片绝对路径的 base64>。
+// 不再按扩展名猜测普通文本；历史值由数据迁移脚本校验签名日志后升级。
+function signImgSrc(raw){
+  if(!raw)return '';
+  const prefix='rehab-sign:v1:';
+  const v=String(raw).trim();
+  if(!v.startsWith(prefix))return '';
+  const token=v.slice(prefix.length);
+  if(!token||!/^[A-Za-z0-9+/]+={0,2}$/.test(token))return '';
+  try{
+    const path=atob(token);
+    if(!/^(\/|[A-Za-z]:[\\/])/.test(path)||!/\.(png|jpe?g|bmp|gif|webp)$/i.test(path))return '';
+  }catch(e){return '';}
+  const origin=window.__REHAB_API_ORIGIN__||location.origin;
+  return origin+'/att_download?save_path='+encodeURIComponent(token);
+}
+// 从模板 schema 按 role=doctor_sign 找签名字段 key（与标签文字无关）
+function findSignField(tpl){
+  let found='';
+  function walk(o){
+    if(found||!o||typeof o!=='object')return;
+    if(Array.isArray(o)){o.forEach(walk);return;}
+    if(o.role==='doctor_sign'&&o.key){found=o.key;return;}
+    Object.keys(o).forEach(k=>walk(o[k]));
+  }
+  walk(tpl&&tpl.blocks);
+  return found;
+}
+// 患者详情编辑期的签名上下文：只在 editPhRecord 渲染 #ph-paper 期间生效，
+// 预览态仅展示签名图、不显示操作按钮；按钮点击时的状态从 window.__REHAB_SIGN_CTX__ 读取。
+let _signRenderCtx=null;
+function setSignRenderCtx(c){_signRenderCtx=c||null;}
+function clearSignRenderCtx(){_signRenderCtx=null;}
+function isSignControl(p){
+  return !!(p&&p.role==='doctor_sign');
+}
+// 每行按自己的精确 key（含 #0..#N）独立判断签名归属；无 base 回退、无中文标签匹配
+function signRowOf(ctx,key){
+  if(!ctx)return null;
+  const rows=ctx.rowSigns||{};
+  return rows[key]?Object.assign({__field:key},rows[key]):null;
+}
+function signMine(ctx,entry){
+  if(!entry||!ctx||!ctx.su)return false;
+  const uid=String(entry.user_id||'').trim().toLowerCase();
+  return uid?uid===ctx.su:String(entry.user_name||'').trim()===String(ctx.user_name||'');
+}
 function renderControl(p,value,key,mode,values,opts){
+  const html=_renderControlRaw(p,value,key,mode,values,opts);
+  const ctx=_signRenderCtx;
+  if(!ctx||mode!=='edit'||!isSignControl(p))return html;
+  // 行级可签性只看当前精确 key 是否已有有效签名；整单状态不拦截补签入口。
+  if(signRowOf(ctx,key))return html;
+  return html+'<button type="button" class="rehab-sign-act" data-sign-do="'+esc(ctx.record_id)+'" data-sign-field="'+esc(key)+'">签名</button>';
+}
+function _renderControlRaw(p,value,key,mode,values,opts){
   const dis=mode==='view'?'disabled':'';
   const show=!p.no_label;
   const label=show?esc(p.label||FIELD_NAMES[p.type]||'字段'):'';
+  // 签名位由服务端独占写入 rehab-sign:v1:<base64路径>：非设计态仅对受信签名值渲染签名图。
+  if(mode!=='design'){
+    const signSrc=signImgSrc(value);
+    if(signSrc){
+      const nm=show?'<span class="view-field-name">'+esc(p.label||'签名')+':</span>':'';
+      let h=nm+'<img class="rehab-sign-img" style="max-width:100%;max-height:26px;vertical-align:middle" src="'+esc(signSrc)+'" alt="'+esc(p.label||'签名')+'">';
+      const ctx=_signRenderCtx;
+      if(mode==='edit'&&ctx&&isSignControl(p)){
+        const row=signRowOf(ctx,key);
+        if(row&&signMine(ctx,row)){
+          h+='<button type="button" class="rehab-sign-act" data-sign-revoke="'+esc(ctx.record_id)+'" data-sign-field="'+esc(row.__field||key)+'">删除签名</button>';
+        }
+      }
+      return h;
+    }
+  }
   const pre=show?label+':':'';
   // 只读/打印态：仅 textarea（长文本换行）与 date/datetime（窄列里原生控件被截断）用静态文本。
   // 单行 text/number 必须保留原生 input：这类字段常带固定 input_width（如病区 100px），
@@ -2288,11 +2473,13 @@ function renderControl(p,value,key,mode,values,opts){
     let iv=value==null?'':String(value);
     if(p.type==='datetime_sec'&&iv.indexOf(' ')>=0)iv=iv.replace(' ','T');
     const iw=inputWidthStyle(p);
-    // 时间类原生控件在窄表格列里被 max-width:100% 截断；改用 min-width 保证完整显示，容器可横向滚动。
+    // 记录单编辑态表格列宽自适应，时间控件保留完整宽度；只读态由静态文本换行展示。
     let ctrlStyle=iw.ctrl;
-    if(type==='datetime-local'||type==='time'){
-      const w=cleanInputWidth(p.input_width);
-      ctrlStyle=(w?'width:'+w+';':'')+'min-width:'+(type==='time'?'105px':'165px')+';max-width:none';
+    if(type==='datetime-local'||type==='time'||type==='date'){
+      const w=cleanInputWidth(p.input_width),inTable=!!(opts&&opts.repeatRow&&mode==='edit');
+      const minW=type==='time'?'105px':(type==='date'?'116px':'165px');
+      if(inTable)ctrlStyle='display:block;width:auto;min-width:'+minW+';max-width:none;box-sizing:border-box;font-size:11px;padding:1px 0';
+      else if(type!=='date')ctrlStyle=(w?'width:'+w+';':'')+'min-width:'+(type==='time'?'105px':'165px')+';max-width:none';
     }
     html='<label class="chk"'+(iw.box?' style="'+iw.box+'"':'')+'>'+pre+'<input class="mini" type="'+type+'"'+step+' data-key="'+esc(key)+'" value="'+esc(iv)+'"'+(ctrlStyle?' style="'+ctrlStyle+'"':'')+' '+dis+'></label>';
   }
@@ -3092,7 +3279,8 @@ function renderParts(parts,values,keyPrefix,mode,stage,activeStage,loc){
       const cls=p.no_label?'field field-blank':'field';
       return '<span class="part'+partSelClass(pi,loc,p)+'" data-pi="'+pi+'"><span class="drag-handle">⋮⋮</span><span class="'+cls+'" style="'+colWStyle(p)+'" data-key="'+esc(p.key)+'" title="'+esc(p.label||FIELD_NAMES[p.type]||'填空')+'">'+cap+'</span>'+partDelBtn(pi,loc)+partCopyBtn(pi,loc)+'</span>';
     }
-    const key=keyPrefix?p.key+'#'+keyPrefix:p.key;
+    // 动态行所有行统一 `{key}#{rowIndex}`（含 #0），与后端回填、撤销完全一致
+    const key=(keyPrefix!=null&&keyPrefix!=='')?p.key+'#'+keyPrefix:p.key;
     // 患者详情里查看/编辑/新建历史单据时，需要整单可编辑，不能按阶段降级为只读。
     // 只有「在线填单」面板（phDocEdit=false）才按填写阶段隔离其它阶段的字段。
     const partMode=mode==='edit'&&!state.phDocEdit&&stage&&activeStage&&stage!==activeStage?'view':mode;
@@ -3173,7 +3361,7 @@ function renderRepeat(block,values,mode,blockIndex){
   // 设计态：记录单列名可点击打开「记录列」编辑弹窗；填单/预览/打印保持纯文本。
   const editable=mode==='design'&&!!block.log_date;
   const editHint=editable?'<div class="col-ruler-hint">✎ 点击下方列名可改列名、增删记录列；上方基本信息字段也可用同一弹窗修改</div>':'';
-  let html=editHint+'<table class="form-table log-table"><thead><tr>'+cols.map((c,i)=>'<th'+(editable?' data-log-col="'+i+'" title="点击编辑列名 / 增删列"':'')+'>'+esc(c)+(editable?' ✎':'')+'</th>').join('')+(mode==='edit'?'<th>操作</th>':'')+'</tr></thead><tbody>';
+  let html=editHint+'<table class="form-table log-table'+(mode==='edit'?' editable cols-'+(cols.length+1):'')+'"><thead><tr>'+cols.map((c,i)=>'<th'+(editable?' data-log-col="'+i+'" title="点击编辑列名 / 增删列"':'')+'>'+esc(c)+(editable?' ✎':'')+'</th>').join('')+(mode==='edit'?'<th>操作</th>':'')+'</tr></thead><tbody>';
   for(let i=0;i<count;i++){
     html+='<tr>'+(block.cells||[]).map(cell=>'<td>'+esc(cell.text||'')+renderParts(cell.parts,values,i,mode)+'</td>').join('');
     if(mode==='edit')html+='<td><button type="button" data-repeat-del="'+blockIndex+'" data-row="'+i+'">删</button></td>';
@@ -3181,6 +3369,17 @@ function renderRepeat(block,values,mode,blockIndex){
   }
   if(mode==='edit')html+='<tr><td colspan="'+(cols.length+1)+'"><button type="button" class="primary" data-repeat-add="'+blockIndex+'">'+(block.log_date?'+ 新增今日记录':'+ 增加一行')+'</button></td></tr>';
   return html+'</tbody></table>';
+}
+// 编辑态记录单长文本自动撑高（field-sizing:content 的兜底），避免治疗方案/疗效评价出现内部滚动条。
+function autoSizeEditArea(el){
+  if(!el||el.tagName!=='TEXTAREA'||!el.classList.contains('mini'))return;
+  if(!el.closest('.log-table.editable'))return;
+  el.style.height='auto';
+  el.style.height=Math.max(22,el.scrollHeight)+'px';
+}
+function autoSizeEditAreas(root){
+  if(!root||!root.querySelectorAll)return;
+  root.querySelectorAll('.log-table.editable textarea.mini').forEach(autoSizeEditArea);
 }
 function renderTemplate(schema,values,mode,activeStage){
   if(!schema)return '<p class="hint">尚未载入模板。</p>';
@@ -3225,7 +3424,37 @@ function activeEditCanvas(){return state.phDocEdit?$('ph-paper'):$('fill-canvas'
 // 重绘编辑画布（保留当前阶段）：结果式单选展开/收起后局部刷新用。
 function rerenderFill(){
   const el=activeEditCanvas();if(!el||!state.fillTemplate)return;
-  el.innerHTML=renderTemplate(state.fillTemplate,state.fillValues,'edit',state.activeStage);
+  if(el.id==='fill-canvas')renderFillCanvas();
+  else{el.innerHTML=renderTemplate(state.fillTemplate,state.fillValues,'edit',state.activeStage);autoSizeEditAreas(el);}
+}
+// 在线填单画布渲染：仅在编辑期挂上签名上下文，签名字段行出「签名/删除签名」，预览态不挂。
+function renderFillCanvas(){
+  const cv=$('fill-canvas');if(!cv||!state.fillTemplate)return;
+  setSignRenderCtx(window.__FILL_SIGN_CTX__);
+  try{cv.innerHTML=renderTemplate(state.fillTemplate,state.fillValues,'edit',state.activeStage);autoSizeEditAreas(cv);}
+  finally{clearSignRenderCtx();}
+}
+let _signRefreshSeq=0;
+async function refreshFillSignContext(){
+  const seq=++_signRefreshSeq;
+  if(!state.fillTemplate){window.__FILL_SIGN_CTX__=null;return;}
+  const r=state.record,opts={
+    patient_name:(state.session&&state.session.patient_id)||'',
+    visit_no:(state.session&&state.session.visit_no)||''
+  };
+  // 新记录尚未保存时也要在签名字段行出「签名」按钮：点击时先 fillSave() 落库再签，
+  // 避免在线填单编辑态找不到签名入口。
+  const ctx=(r&&r.record_id)
+    ?await buildSignContext(r,state.fillTemplate,opts)
+    :{
+      record_id:'',field:findSignField(state.fillTemplate),rowSigns:{},
+      su:(window.__REHAB_SIGN_USER__||'').trim().toLowerCase(),
+      user_name:state.operator||'',can_sign:true,
+      patient_name:opts.patient_name,visit_no:opts.visit_no
+    };
+  if(seq!==_signRefreshSeq)return;
+  window.__FILL_SIGN_CTX__=ctx;
+  renderFillCanvas();
 }
 function previewContext(){
   const filling=!!document.getElementById('panel-fill').classList.contains('active')&&!!state.fillTemplate;
@@ -3293,14 +3522,15 @@ async function openHistory(){
   }catch(e){$('hist-list').innerHTML='<p class="hint">加载失败：'+esc(e.message)+'</p>';}
 }
 function closeHistory(){$('history-modal').classList.remove('open');}
+// 文书状态文案：保存即 submitted（已保存、可签名），CA 签名 signed（已签名）；draft 仅兼容存量。
+const RECORD_ST={submitted:'已保存',draft:'已保存',signed:'已签名'};
+function recordStatusText(st){return RECORD_ST[st]||RECORD_ST.submitted;}
 function renderHistList(){
   if(!_histItems.length){$('hist-list').innerHTML='<p class="hint">暂无历史填写记录。</p>';return;}
-  const ST={submitted:'已提交',draft:'未提交'};
   $('hist-list').innerHTML=_histItems.map((r,i)=>{
-    const submitted=r.status==='submitted';
     return '<div class="hist-item'+(i===_histActive?' active':'')+'" data-hist="'+i+'">'+
       '<div class="hi-line"><span class="hi-name">'+esc(r.name||r.sheet_code||'单据')+' v'+esc(r.form_version)+'</span>'+
-      '<span class="hi-badge'+(submitted?' submitted':'')+'">'+(ST[r.status]||esc(r.status||''))+'</span></div>'+
+      '<span class="hi-badge submitted">'+esc(recordStatusText(r.status))+'</span></div>'+
       '<div class="hi-meta">患者 '+esc(r.patient_id||'—')+' · 第'+esc(r.revision)+'版'+(r.period?' · '+esc(PERIOD_NAMES[r.period]||r.period):(r.session_stage?' · '+esc(STAGE_NAMES[r.session_stage]||r.session_stage):''))+' · 就诊'+(r.visit_no?esc(r.visit_no):'—')+'</div>'+
       '<div class="hi-meta">'+(r.updated_at?esc(r.updated_at):'—')+' · '+esc(r.updated_by||'—')+'</div>'+
     '</div>';
@@ -3314,19 +3544,47 @@ async function renderRecordInto(r,paperEl,infoEl,infoText){
     // 历史版本的模板可能已被软删除，用 include_deleted 取当时的版本原样渲染。
     const t=await api(q('/rehab/forms/template',{sheet_code:r.sheet_code,version:r.form_version,include_deleted:'true',operator:state.operator}));
     const stage=(r.values&&r.values.__stage)||r.session_stage||'';
+    // 预览态只读：签名图照常显示，不出签名/删除按钮。
     paperEl.innerHTML=renderTemplate(t.schema,r.values||{},'view',stage);
     pageMargins(t.schema);
   }catch(e){paperEl.innerHTML='<p class="hint">历史模板版本已不可用：'+esc(e.message)+'</p>';}
+}
+// 编辑期的签名上下文：按签名位（治疗记录单每行一个）归集有效签名与登录人云签账号。
+async function buildSignContext(r,schema,opts){
+  if(!r||!r.record_id)return null;
+  let signs=[];
+  let sd;
+  try{sd=await api(q('/rehab/clinical/signs',{biz_type:'record',biz_id:String(r.record_id)}));}
+  catch(e){throw new Error('签名状态加载失败，请刷新后重试：'+(e.message||e));}
+  signs=(sd&&sd.rows)||[];
+  const su=(window.__REHAB_SIGN_USER__||'').trim().toLowerCase();
+  const rowSigns={};
+  signs.forEach(x=>{
+    let f='';try{const d=typeof x.sign_data==='string'?JSON.parse(x.sign_data||'{}'):(x.sign_data||{});f=String(d.sign_field||'');}catch(_){}
+    if(f&&!rowSigns[f])rowSigns[f]=x;
+  });
+  const o=opts||{};
+  return {
+    record_id:String(r.record_id),
+    field:findSignField(schema),
+    rowSigns:rowSigns,
+    su:su,
+    user_name:state.operator||'',
+    // 保存即已可签名；整单全部行签完落 signed 后不再出签名按钮
+    can_sign:r.status!=='signed',
+    patient_name:o.patient_name||(_phData&&_phData.patient&&_phData.patient.patient_name)||_phCurrentPid||'',
+    visit_no:o.visit_no||r.visit_no||''
+  };
 }
 async function viewHistItem(i){
   const r=_histItems[i];if(!r)return;
   _histActive=i;renderHistList();
   await renderRecordInto(r,$('hist-paper'),$('hist-info'),
-    '正在查看：'+(r.name||r.sheet_code||'单据')+' v'+(r.form_version)+' · 第'+r.revision+'版 · '+(r.status==='submitted'?'已提交':'未提交')+'（只读历史，不会修改当前填写）');
+    '正在查看：'+(r.name||r.sheet_code||'单据')+' v'+(r.form_version)+' · 第'+r.revision+'版 · '+recordStatusText(r.status)+'（只读历史，不会修改当前填写）');
 }
-// ===== 历史患者：分页患者列表 → 点患者看就诊/医嘱/计划/执行明细 + 评定单/记录单 =====
+// ===== 历史患者：分页患者列表 → 点患者看就诊/医嘱与计划（合并）/治疗记录单 + 评定单/记录单 =====
 let _phData=null,_phActive=null,_phRecordFilter='all';
-let _phPage=1,_phTotal=0,_phPageSize=20,_phKeyword='',_phCurrentPid='',_phAdmitFrom='',_phAdmitTo='';
+let _phPage=1,_phTotal=0,_phPageSize=20,_phKeyword='',_phCurrentPid='',_phAdmitFrom='',_phAdmitTo='',_phItem='',_phOrderStatus='';
 // 历史患者列表页大小响应式（网页15/手机10）
 function phSize(){return window.RehabPager?window.RehabPager.defaultSize():15;}
 let PH_SIZE=phSize();
@@ -3335,47 +3593,32 @@ function phOrderType(v){
   if(v==='long')return '长嘱';
   if(v==='temp')return '临嘱';
   return phCell(v);
-}
-function phAnomaly(v){
-  if(!v)return phCell(v);
-  const txt=Array.isArray(v)?v.join('、'):String(v);
-  return '<span class="ph-anomaly" title="'+esc(txt)+'">'+esc(txt)+'</span>';
-}
-// 历史详情表统一分页：默认每页 10 行，纯前端切页不重复请求
-function phTable(rows,cols,key,pageSize){
-  if(!rows||!rows.length)return '<p class="ph-empty">暂无数据</p>';
-  const size=Math.max(1,Number(pageSize)||phSize());
-  const pages=Math.max(1,Math.ceil(rows.length/size));
-  const body=rows.map((r,i)=>'<tr'+(i>=size?' hidden':'')+'>'+cols.map(c=>{
-    const raw=r[c.k],text=c.fmt?c.fmt(raw):phCell(raw);
-    return '<td'+(c.cls?' class="'+esc(c.cls)+'"':'')+(c.tip?' title="'+esc(raw||'')+'"':'')+'>'+text+'</td>';
-  }).join('')+'</tr>').join('');
-  const pager=pages>1
-    ? '<div class="ph-table-pager"><button type="button" data-table-page="prev" disabled>上一页</button>'+
-      '<span class="ph-page-info">1 / '+pages+'（共 '+rows.length+' 条）</span>'+
-      '<button type="button" data-table-page="next">下一页</button></div>'
-    : '';
-  return '<div class="ph-table-wrap" data-ph-table="'+esc(key||'')+'" data-page-size="'+size+'" data-page="1" data-pages="'+pages+'">'+
-    '<div style="overflow:auto"><table class="ph-table"><thead><tr>'+cols.map(c=>'<th>'+esc(c.t)+'</th>').join('')+
-    '</tr></thead><tbody>'+body+'</tbody></table></div>'+pager+'</div>';
+}function phOrderStatus(v){const M={active:'执行中',stopped:'已停止',completed:'已完成',cancelled:'已撤销'};return M[v]?esc(M[v]):phCell(v);}
+// 治疗状态徽标：active=治疗中（有执行中医嘱）/ stopped=已结束（医嘱全部结束）/ none=无医嘱
+function _phOrderStatusBadge(p){
+  const st=p&&p.order_status;
+  if(st==='active')return '<span class="ph-st ph-st-active" title="执行中医嘱 '+esc(p.active_count||0)+' 条">治疗中</span>';
+  if(st==='stopped')return '<span class="ph-st ph-st-stopped" title="医嘱已全部结束 '+esc(p.closed_count||0)+' 条">已结束</span>';
+  return '<span class="ph-st ph-st-none">无医嘱</span>';
 }
 // 患者列表（分页）
 async function loadPatientList(page){
   _phPage=Math.max(1,page||1);
   $('ph-status').textContent='加载中…';
   try{
-    const d=await api(q('/rehab/forms/patients',{page:_phPage,page_size:PH_SIZE,keyword:_phKeyword,
-      admit_from:_phAdmitFrom,admit_to:_phAdmitTo,operator:state.operator}));
+    const d=await api(q('/rehab/forms/patients',{page:_phPage,page_size:PH_SIZE,keyword:_phKeyword,item_code:_phItem,
+      admit_from:_phAdmitFrom,admit_to:_phAdmitTo,order_status:_phOrderStatus,operator:state.operator}));
     const list=(d&&d.patients)||[];
     _phTotal=Number(d&&d.total)||0;
     $('ph-status').textContent='共 '+_phTotal+' 位历史患者'+(list.length?'，点某一行查看其评定单与执行记录单':'');
     const html=list.length
-      ? '<div style="overflow:auto"><table class="ph-table ph-patient-table"><thead><tr><th>姓名</th><th>性别</th><th>年龄</th><th>患者编号</th><th>科室</th><th>入院诊断</th><th>入院时间</th><th>就诊次数</th><th>文书会话</th><th>最近更新</th></tr></thead><tbody>'+
+      ? '<div style="overflow:auto"><table class="ph-table ph-patient-table"><thead><tr><th>姓名</th><th>性别</th><th>年龄</th><th>患者编号</th><th>科室</th><th>入院诊断</th><th>入院时间</th><th>治疗状态</th><th>就诊次数</th><th>文书会话</th><th>最近更新</th></tr></thead><tbody>'+
         list.map((p,i)=>'<tr data-ph-pid="'+esc(p.patient_id)+'" data-ph-idx="'+i+'">'+
           '<td>'+phCell(p.patient_name)+'</td><td>'+phCell(p.gender)+'</td><td>'+phCell(p.age)+'</td>'+
           '<td>'+phCell(p.patient_id)+'</td><td>'+phCell(p.dept_name)+'</td>'+
           '<td class="ph-diag" title="'+esc(p.diagnosis_admit||'')+'">'+phCell(p.diagnosis_admit)+'</td>'+
           '<td>'+phCell(p.admit_date)+'</td>'+
+          '<td>'+_phOrderStatusBadge(p)+'</td>'+
           '<td>'+phCell(p.visits)+'</td><td>'+phCell(p.doc_sessions)+'</td><td>'+phCell(p.last_at)+'</td></tr>').join('')+
         '</tbody></table></div>'
       : '<p class="ph-empty">暂无历史患者数据。有文书填写或康复就诊记录后会自动出现在这里。</p>';
@@ -3399,17 +3642,37 @@ function renderPhPager(){
   $('ph-pager').innerHTML=pages>1?btn('上一页',_phPage-1,_phPage<=1)+'<span>第 '+_phPage+' / '+pages+' 页</span>'+btn('下一页',_phPage+1,_phPage>=pages):'';
 }
 // 点患者 → 加载详情
-// ===== 历次评估对比：父页面统一控件，通过 postMessage 驱动内嵌内容 =====
-let _cmpView='trend';
+// ===== 历次评估对比：展开卡片时才懒加载 iframe，父页面统一控件并 postMessage 联动 =====
+let _cmpView='change',_cmpLoadedPid=null;
 function cmpPost(type,payload){
-  const f=$('ph-compare-frame');
-  if(f&&f.contentWindow)f.contentWindow.postMessage(Object.assign({__rehab_cmp:1,type:type},payload||{}),'*');
+  const card=$('ph-compare-card'),f=$('ph-compare-frame');
+  if(card&&card.open&&_cmpLoadedPid&&f&&f.contentWindow)
+    f.contentWindow.postMessage(Object.assign({__rehab_cmp:1,type:type},payload||{}),'*');
 }
 function cmpSetView(v){
   _cmpView=v;
   document.querySelectorAll('#ph-compare-card .cmp-tabs button').forEach(b=>b.classList.toggle('on',b.dataset.cmpView===v));
   cmpPost('view',{view:v});
 }
+function cmpReset(){
+  const card=$('ph-compare-card'),f=$('ph-compare-frame');
+  _cmpLoadedPid=null;_cmpView='change';
+  if(card)card.open=false;
+  if(f){f.src='about:blank';f.style.height='420px';}
+  if($('cmp-scale')){$('cmp-scale').innerHTML='<option value="">展开后加载…</option>';$('cmp-scale').disabled=true;}
+  document.querySelectorAll('#ph-compare-card .cmp-tabs button').forEach(b=>b.classList.toggle('on',b.dataset.cmpView==='change'));
+}
+function cmpEnsureLoaded(){
+  const card=$('ph-compare-card'),f=$('ph-compare-frame');
+  if(!card||!card.open||!f||!_phCurrentPid||_cmpLoadedPid===_phCurrentPid)return;
+  _cmpLoadedPid=_phCurrentPid;_cmpView='change';
+  document.querySelectorAll('#ph-compare-card .cmp-tabs button').forEach(b=>b.classList.toggle('on',b.dataset.cmpView==='change'));
+  if($('cmp-scale')){$('cmp-scale').innerHTML='<option value="">加载中…</option>';$('cmp-scale').disabled=true;}
+  f.style.height='420px';
+  const cmpBase=window.__REHAB_PAGE_URL__?window.__REHAB_PAGE_URL__('/rehab-comparison'):'/rehab-comparison';
+  f.src=cmpBase+'?'+new URLSearchParams({embed:'1',patient_id:_phCurrentPid}).toString();
+}
+if($('ph-compare-card'))$('ph-compare-card').addEventListener('toggle',cmpEnsureLoaded);
 function cmpLoadScales(scales){
   const sel=$('cmp-scale');if(!sel)return;
   const list=Array.isArray(scales)?scales:[];
@@ -3437,107 +3700,182 @@ if($('cmp-scale'))$('cmp-scale').addEventListener('change',e=>{
 });
 
 async function openPatient(pid){
-  _phCurrentPid=pid;_phActive=null;_phRecordFilter='all';
+  _phCurrentPid=pid;_phActive=null;_phRecordFilter='all';_phGroupsInit=false;_phOpenGroups={};_phGroupPages={};
   $('ph-list-view').style.display='none';
   $('ph-detail-view').style.display='block';
-  $('ph-detail-title').textContent='患者：'+(pid||'—');
+  $('ph-detail-title').textContent='患者：…';
   $('ph-detail-meta').innerHTML='';
   if(state.editingRecordId||state.phDocEdit||state.phDocNew)exitPhRecordEdit(); // 切换患者时清理未保存编辑/新建
   closePhNewDoc();
   $('ph-stats').innerHTML='';$('ph-grid').style.display='none';
   $('ph-paper').innerHTML='';$('ph-info').textContent='加载中…';
-  // 内嵌该患者的历次评估对比（对比页 embed 模式自动查询，控件由本页统一提供）
-  const cmpFrame=$('ph-compare-frame');
-  if(cmpFrame){
-    cmpFrame.style.height='420px';
-    cmpFrame.src='/rehab-comparison?'+new URLSearchParams({embed:'1',patient_id:pid||''}).toString();
-  }
-  if($('cmp-scale'))$('cmp-scale').innerHTML='<option value="">加载中…</option>';
-  cmpSetView('trend');
+  // 历次评估对比改为懒加载：进入患者详情不请求，展开卡片时再加载 iframe
+  cmpReset();
   try{
     const d=await api(q('/rehab/forms/patient-history',{patient_id:pid,operator:state.operator}));
     _phData=d||{};
     const pat=d&&d.patient||{};
+    $('ph-detail-title').textContent='患者：'+String(pat.patient_name||pid||'—')
+      +(pat.gender?('，性别：'+pat.gender):'');
     $('ph-detail-meta').innerHTML=[
-      pat.patient_name?('姓名 <b>'+esc(pat.patient_name)+'</b>'):'',
-      pat.gender?('性别 <b>'+esc(pat.gender)+'</b>'):'',
       pat.age?('年龄 <b>'+esc(pat.age)+'</b>'):'',
       pat.dept_name?('科室 <b>'+esc(pat.dept_name)+'</b>'):'',
     ].filter(Boolean).join('');
     const n=k=>(_phData[k]||[]).length;
     $('ph-stats').innerHTML=[
       ['住院就诊',n('visits'),'visits'],['治疗医嘱',n('orders'),'orders'],
-      ['治疗计划',n('plans'),'orders'],['执行明细',n('treatments'),'orders'],['文书单据',n('records'),'']
+      ['治疗计划',n('plans'),'orders'],['治疗记录',(_phData.treatment_sheets||[]).length,'orders'],['文书单据',n('records'),'']
     ].map(([t,v,k])=>'<div class="ph-stat"'+(k?' data-ph-jump="'+k+'" title="点击查看'+esc(t)+'"':'')+'><b>'+v+'</b><span>'+t+'</span></div>').join('');
-    $('ph-visits-n').textContent='('+n('visits')+')';
-    $('ph-orders-n').textContent='('+n('orders')+')';
+    $('ph-visits-n').textContent='就诊 ('+n('visits')+')';
+    $('ph-orders-n').textContent='医嘱 ('+n('orders')+')';
     $('ph-records-n').textContent='('+n('records')+')';
-    $('ph-visits').innerHTML=phTable(_phData.visits,[
-      {t:'就诊号',k:'visit_no'},{t:'姓名',k:'patient_name'},{t:'科室',k:'dept_name'},
-      {t:'入院',k:'admit_date'},{t:'出院',k:'discharge_date'},
-      {t:'入院诊断',k:'diagnosis_admit',cls:'ph-diag',tip:1},{t:'出院诊断',k:'diagnosis_discharge',cls:'ph-diag',tip:1}],'visits');
-    // 三层级：医嘱 → 计划 → 明细（同一张树形表）
+    // 合并视图：住院就诊按次分组，组内直接展示就诊信息与医嘱 → 计划 → 明细
+    _phVisitsInit=false;_phOpenVisits={};_phOpenOrders={};_phOpenPlans={};
+    _phGroupsInit=false;_phOpenGroups={};_phGroupPages={};
     renderPhOrderTree();
     renderPhRecords();
     $('ph-info').textContent='点选一条单据，按当时模板版本原样查看（只读）。';
-    $('ph-grid').style.display='flex';
+    $('ph-grid').style.display='flex';loadPatientTodos(pid);
   }catch(e){$('ph-info').textContent='加载失败：'+e.message;toast(e.message,true);}
+}async function loadPatientTodos(pid){const box=$('ph-todo-banner');if(!box)return;box.hidden=true;const NAMES={assessment_initial:'首次评定',assessment_mid:'中期评定',assessment_final:'末期评定',treat_today:'今日治疗',template_pick:'待选模板',need_review:'待复核',swap_request:'调班申请'};try{const d=await api(q('/rehab/clinical/tasks',{patient_id:pid,operator:state.operator,limit:200}));const rows=(d&&d.rows||[]).filter(t=>['todo','doing','overdue'].indexOf(t.status)>=0);const unsigned=(_phData.records||[]).filter(r=>r.status!=='signed');if(!rows.length&&!unsigned.length)return;const plans=_phData.plans||[];const planOf=t=>{if(t.plan_name)return t.plan_name;const p=plans.find(x=>String(x.plan_id)===String(t.source_id));return p?(p.item_name||''):''};const noteOf=t=>{const r=String(t.remark||'').replace(/^\[DEMO\]\s*/,'').trim();return r||(NAMES[t.type]||t.type||'待办')};const itemOf=t=>{const pn=planOf(t),note=noteOf(t),when=t.due_at?String(t.due_at).slice(5,16):'';return '<span class="ph-todo-item">'+(pn?'<b>'+esc(pn)+'</b> · ':'')+esc(note)+(when?' <i>'+esc(when)+'</i>':'')+'</span>'};const bits=[];if(unsigned.length)bits.push('未签名单据 '+unsigned.length+' 份');if(rows.length)bits.push('待办 '+rows.length+' 项');const list=rows.length?('<div class="ph-todo-list">'+rows.slice(0,6).map(itemOf).join('')+(rows.length>6?'<span class="ph-todo-item">…另有 '+(rows.length-6)+' 项</span>':'')+'</div>'):'';box.innerHTML='<b>待处理提醒</b> · '+bits.join(' · ')+'<button type="button" id="ph-todo-add">新增单据</button>'+list;box.hidden=false;const add=$('ph-todo-add');if(add)add.addEventListener('click',()=>openPhNewDoc());}catch(e){}}
+// 治疗医嘱树：按住院就诊分组，医嘱为一级行，点开显示其下计划，再点计划显示其下明细。
+// 关联键：visit_no → 医嘱 visit_no / 计划 visit_no / 明细 visit_no；医嘱 his_order_id → 计划 his_order_id → 明细 his_order_id。
+let _phOpenOrders={},_phOpenPlans={},_phOpenVisits={},_phVisitsInit=false;
+function _phVisitOf(no){
+  return (_phData.visits||[]).find(v=>String(v.visit_no||'')===String(no||''))||null;
 }
-// 治疗医嘱树：医嘱为一级行，点开显示其下计划，再点计划显示其下明细。
-// 关联键：医嘱 his_order_id → 计划 his_order_id → 明细 his_order_id。
-let _phOpenOrders={},_phOpenPlans={};
+function _phVisitMetaHtml(key){
+  const v=_phVisitOf(key);
+  if(!v)return '';
+  const item=(label,val,diag)=>{
+    const text=val&&val!=='—'?String(val):'—';
+    const empty=text==='—';
+    return '<span class="vi-item'+(diag?' vi-diag':'')+(empty?' vi-empty':'')+'"'+(diag?' title="'+esc(text)+'"':'')+
+      '><i>'+label+'</i>'+(diag?'<span>'+esc(text)+'</span>':'<b>'+esc(text)+'</b>')+'</span>';
+  };
+  return item('住院号',v.patient_id)+item('科室',v.dept_name)+
+    item('入院',v.admit_date?String(v.admit_date).slice(0,10):'')+
+    item('出院',v.discharge_date?String(v.discharge_date).slice(0,10):'')+
+    item('入院诊断',v.diagnosis_admit,1)+
+    (v.discharge_date||v.diagnosis_discharge?item('出院诊断',v.diagnosis_discharge,1):'');
+}
+function _phVisitGroupHtml(key,countLabel,body,open,isLatest){
+  const v=_phVisitOf(key);
+  const seq=v&&v.visit_seq!=null?Number(v.visit_seq):null;
+  const seqLabel=seq!=null?('第'+seq+'次'):'就诊';
+  const title=key!=='未关联就诊'?esc(key):'未关联就诊';
+  const admit=v&&v.admit_date?String(v.admit_date).slice(0,10):'';
+  const meta=_phVisitMetaHtml(key);
+  return '<section class="ph-visit-group'+(open?' is-open':'')+(isLatest?' is-latest':'')+'" data-ph-visit-group="'+esc(key)+'">'+
+    '<button type="button" class="ph-visit-grp-head" data-ph-visit-toggle="'+esc(key)+'" aria-expanded="'+(open?'true':'false')+'">'+
+      '<span class="ph-visit-grp-row1"><i class="ph-doc-caret"></i>'+
+        '<span class="ph-visit-grp-seq">'+seqLabel+'</span>'+
+        '<span class="ph-visit-grp-title">'+title+'</span>'+
+        (isLatest?'<span class="ph-visit-grp-latest">最近就诊</span>':'')+
+        (admit?'<span class="ph-visit-grp-admit">'+esc(admit)+' 入院</span>':'')+
+        '<span class="ph-visit-grp-n">'+countLabel+'</span></span>'+
+      (meta?'<span class="ph-visit-grp-row2">'+meta+'</span>':'')+
+    '</button>'+(open?'<div class="ph-visit-grp-body">'+body+'</div>':'')+'</section>';
+}
+function _phVisitSort(key){
+  const v=_phVisitOf(key);
+  return {seq:v&&v.visit_seq!=null?Number(v.visit_seq):-1,admit:(v&&v.admit_date)||''};
+}
+// 合并视图：住院就诊与治疗医嘱共用一套「按次分组」结构，组内先就诊信息、再医嘱 → 计划 → 明细树。
 function renderPhOrderTree(){
-  const orders=_phData.orders||[],plans=_phData.plans||[],treats=_phData.treatments||[];
-  const plansByOrder={},treatsByOrder={};
-  plans.forEach(p=>{(plansByOrder[p.his_order_id]=plansByOrder[p.his_order_id]||[]).push(p);});
-  treats.forEach(t=>{(treatsByOrder[t.his_order_id]=treatsByOrder[t.his_order_id]||[]).push(t);});
+  const visits=_phData.visits||[],orders=_phData.orders||[],plans=_phData.plans||[];
+  const plansByOrder={},ordersByVisit={},plansByVisit={};
+  plans.forEach(p=>{(plansByOrder[String(p.his_order_id||'')]=plansByOrder[String(p.his_order_id||'')]||[]).push(p);});
+  orders.forEach(o=>{const k=String(o.visit_no||'未关联就诊');(ordersByVisit[k]=ordersByVisit[k]||[]).push(o);});
+  const orderVisitKeys=new Set(Object.keys(ordersByVisit));
+  plans.forEach(p=>{
+    const k=String(p.visit_no||'未关联就诊');
+    if(orderVisitKeys.has(k))return; // 有医嘱的住院：计划按 his_order_id 挂在医嘱下
+    (plansByVisit[k]=plansByVisit[k]||[]).push(p);
+  });
+  const keys=new Set(visits.map(v=>String(v.visit_no||'')).filter(Boolean));
+  Object.keys(ordersByVisit).forEach(k=>keys.add(k));
+  Object.keys(plansByVisit).forEach(k=>keys.add(k));
+  const sorted=Array.from(keys).map(key=>{
+    const s=_phVisitSort(key);
+    return {key,items:ordersByVisit[key]||[],plans:plansByVisit[key]||[],seq:s.seq,admit:s.admit};
+  }).sort((a,b)=>b.seq-a.seq||String(b.admit).localeCompare(String(a.admit))||String(b.key).localeCompare(String(a.key)));
   const box=$('ph-orders');
-  if(!orders.length){
-    box.innerHTML='<p class="ph-tree-empty">暂无治疗医嘱。无医嘱时，治疗计划与执行明细仍可按项目展示。</p>';
-    // 无医嘱时，把计划当作一级行，明细挂在计划下
-    if(plans.length){
-      box.innerHTML+='<div style="overflow:auto"><table class="ph-tree-row"><thead><tr>'+
-        '<th></th><th>治疗计划 / 项目</th><th>类型</th><th>开始</th><th>结束</th><th>完成次数</th><th>状态</th></tr></thead><tbody>'+
-        plans.map(p=>planRow(p,treatsByOrder[p.his_order_id]||[])).join('')+'</tbody></table></div>';
+  if(!sorted.length){box.innerHTML='<p class="ph-tree-empty">暂无住院就诊、治疗医嘱与治疗计划</p>';_syncVisitToggleAll();return;}
+  if(!_phVisitsInit){_phVisitsInit=true;_phOpenVisits={};if(sorted[0])_phOpenVisits[sorted[0].key]=true;}
+  sorted.forEach(g=>{if(_phOpenVisits[g.key]==null)_phOpenVisits[g.key]=false;}); // 显式记录每个组的展开态，保证「展开全部」判定准确
+  Object.keys(_phOpenVisits).forEach(k=>{if(!keys.has(k))delete _phOpenVisits[k];});
+  // 治疗计划与医嘱 1:1（按 his_order_id 唯一），合并为同一行展示：
+  // 项目/类型/起止/状态取医嘱，治疗记录份数与「结束治疗」取计划，展开后直接挂记录单。
+  const th='<div style="overflow:auto"><table class="ph-tree-row"><thead><tr>'+
+    '<th style="width:28px"></th><th>治疗医嘱 / 计划</th><th>类型</th><th>开始</th><th>结束</th><th>频次 / 治疗记录</th><th>状态</th></tr></thead><tbody>';
+  box.innerHTML=sorted.map(g=>{
+    let body='';
+    if(g.items.length){
+      body+=th+g.items.map(o=>{
+        const oid=String(o.his_order_id||'');
+        const sub=plansByOrder[oid]||[];
+        const p=sub[0]||null;
+        const docs=p&&p.doc_records?p.doc_records:[];
+        const open=!!_phOpenOrders[oid];
+        const caret=docs.length?('<span class="ph-caret'+(open?' open':'')+'" data-ph-order="'+esc(oid)+'">▶</span>'):'<span class="ph-caret ph-caret-off">·</span>';
+        const active=p&&String(p.status||'')==='active';
+        const finish=(active&&p.plan_id!=null)?' <button type="button" data-ph-finish class="ghost" style="height:22px;font-size:11px" onclick="phFinishPlan('+p.plan_id+',event)">结束治疗</button>':'';
+        const doneText=(p&&p.doc_count)?('<b>'+p.doc_count+'</b> 份记录单'+(p.session_count?(' · '+p.session_count+' 次'):'')):'<span class="hint">暂无记录单</span>';
+        const freq=phCell(o.frequency_text);
+        let html='<tr class="ph-link'+(docs.length?'':' ph-link-static')+'" data-ph-order="'+esc(oid)+'"><td>'+caret+'</td>'+
+          '<td><span class="ph-lvl order">医嘱</span>'+phCell(o.item_name)+'</td>'+
+          '<td>'+phOrderType(o.order_type)+'</td><td>'+phCell(o.start_at)+'</td><td>'+phCell(o.end_at)+'</td>'+
+          '<td>'+freq+'<div class="ph-doc-inline">'+doneText+'</div></td>'+
+          '<td>'+phOrderStatus(o.status)+finish+'</td></tr>';
+        if(open&&docs.length){
+          html+=docs.map(t=>'<tr class="ph-child"><td></td>'+
+            '<td><span class="ph-lvl treat">记录单</span><a href="javascript:void(0)" data-ph-open-rec="'+esc(t.record_id)+'" style="color:var(--brand);text-decoration:underline">'+phCell(t.item_name||'康复治疗记录单')+'</a></td>'+
+            '<td>'+phCell(t.start_date&&t.end_date&&t.start_date!==t.end_date?t.start_date+' ~ '+t.end_date:(t.start_date||'—'))+'</td>'+
+            '<td colspan="2">共 '+phCell(t.session_count)+' 次治疗</td>'+
+            '<td>'+phOrderStatus(t.status==='signed'?'已完成':'已提交')+'</td><td>—</td></tr>').join('');
+        }
+        return html;
+      }).join('')+'</tbody></table></div>';
+    }else if(g.plans.length){
+      body+='<div style="overflow:auto"><table class="ph-tree-row"><thead><tr>'+
+        '<th style="width:28px"></th><th>治疗计划</th><th>类型</th><th>开始</th><th>结束</th><th>治疗记录</th><th>状态</th></tr></thead><tbody>'+
+        g.plans.map(p=>planRow(p,false)).join('')+'</tbody></table></div>';
+    }else{
+      body+='<p class="ph-tree-empty" style="padding:8px 10px">该次住院暂无治疗医嘱</p>';
     }
-    return;
-  }
-  const rows=orders.map(o=>{
-    const oid=o.his_order_id;
-    const sub=plansByOrder[oid]||[];
-    const open=!!_phOpenOrders[oid];
-    const caret='<span class="ph-caret'+(open?' open':'')+'" data-ph-order="'+esc(oid)+'">▶</span>';
-    let html='<tr class="ph-link" data-ph-order="'+esc(oid)+'"><td>'+caret+'</td>'+
-      '<td><span class="ph-lvl order">医嘱</span>'+phCell(o.item_name)+'</td>'+
-      '<td>'+phOrderType(o.order_type)+'</td><td>'+phCell(o.start_at)+'</td><td>'+phCell(o.end_at)+'</td>'+
-      '<td>'+phCell(o.frequency_text)+'</td><td>'+phCell(o.status)+'</td></tr>';
-    if(open){
-      if(!sub.length)html+='<tr class="ph-child"><td></td><td colspan="6" class="ph-tree-empty">该医嘱下暂无治疗计划</td></tr>';
-      else html+=sub.map(p=>planRow(p,treatsByOrder[p.his_order_id]||[],true)).join('');
-    }
-    return html;
+    const countLabel=g.items.length?('共 <b>'+g.items.length+'</b> 条医嘱'):(g.plans.length?('无医嘱 · <b>'+g.plans.length+'</b> 项计划'):'无医嘱');
+    return _phVisitGroupHtml(g.key,countLabel,body,!!_phOpenVisits[g.key],g===sorted[0]);
   }).join('');
-  box.innerHTML='<div style="overflow:auto"><table class="ph-tree-row"><thead><tr>'+
-    '<th style="width:28px"></th><th>治疗医嘱 / 项目</th><th>类型</th><th>开始</th><th>结束</th><th>频次</th><th>状态</th></tr></thead><tbody>'+
-    rows+'</tbody></table></div>';
+  _syncVisitToggleAll();
 }
-function planRow(p,treats,isChild){
-  const pid=p.his_order_id||('plan_'+p.plan_id);
+function _syncVisitToggleAll(){
+  const btn=$('ph-visit-toggle-all');if(!btn)return;
+  const keys=Object.keys(_phOpenVisits);
+  btn.hidden=keys.length===0;
+  btn.textContent=keys.length>0&&keys.every(k=>_phOpenVisits[k])?'收起全部':'展开全部';
+}
+function planRow(p,isChild){
+  const pid=String(p.his_order_id||('plan_'+p.plan_id));
   const open=!!_phOpenPlans[pid];
   const pad=isChild?' class="ph-child"':'';
   const caret='<span class="ph-caret'+(open?' open':'')+'" data-ph-plan="'+esc(pid)+'">▶</span>';
   const active=String(p.status||'')==='active';
   const finish=active?' <button type="button" data-ph-finish class="ghost" style="height:22px;font-size:11px" onclick="phFinishPlan('+p.plan_id+',event)">结束治疗</button>':'';
+  // 计划完成情况：以治疗记录单为准（份数/次数），不再读执行明细表
+  const docs=p.doc_records||[];
+  const doneText=p.doc_count?('<b>'+p.doc_count+'</b> 份记录单'+(p.session_count?(' · '+p.session_count+' 次'):'')):'<span class="hint">暂无记录单</span>';
   let html='<tr'+pad+' class="ph-link" data-ph-plan="'+esc(pid)+'"><td>'+caret+'</td>'+
     '<td><span class="ph-lvl plan">计划</span>'+phCell(p.item_name)+'</td>'+
     '<td>'+phOrderType(p.order_type)+'</td><td>'+phCell(p.start_at)+'</td><td>'+phCell(p.end_at)+'</td>'+
-    '<td>'+phCell(p.done_sessions)+'</td><td>'+phCell(p.status)+finish+'</td></tr>';
+    '<td>'+doneText+'</td><td>'+phOrderStatus(p.status)+finish+'</td></tr>';
   if(open){
-    if(!treats.length)html+='<tr class="ph-grandchild"><td></td><td colspan="6" class="ph-tree-empty">该计划下暂无执行明细</td></tr>';
-    else html+=treats.map(t=>'<tr class="ph-grandchild"><td></td>'+
-      '<td><span class="ph-lvl treat">明细</span>'+phCell(t.charge_item||t.item_name||'—')+'</td>'+
-      '<td>'+phCell(t.treat_date)+'</td><td colspan="2">'+phCell(t.exec_dept)+'</td>'+
-      '<td>'+phCell(t.charge_qty)+phCell(t.charge_unit)+'</td><td>'+phCell(t.source)+'</td></tr>').join('');
+    if(!docs.length)html+='<tr class="ph-grandchild"><td></td><td colspan="6" class="ph-tree-empty">该计划暂无治疗记录单（治疗记录体现在记录单中）</td></tr>';
+    else html+=docs.map(t=>'<tr class="ph-grandchild"><td></td>'+
+      '<td><span class="ph-lvl treat">记录单</span><a href="javascript:void(0)" data-ph-open-rec="'+esc(t.record_id)+'" style="color:var(--brand);text-decoration:underline">'+phCell(t.item_name||'康复治疗记录单')+'</a></td>'+
+      '<td>'+phCell(t.start_date&&t.end_date&&t.start_date!==t.end_date?t.start_date+' ~ '+t.end_date:(t.start_date||'—'))+'</td>'+
+      '<td colspan="2">共 '+phCell(t.session_count)+' 次治疗</td>'+
+      '<td>'+phOrderStatus(t.status==='signed'?'已完成':'已提交')+'</td><td>—</td></tr>').join('');
   }
   return html;
 }
@@ -3556,23 +3894,34 @@ function bindPhTreeEvents(){
   box.addEventListener('click',e=>{
     // 「结束治疗」按钮自行处理，阻止冒泡触发展开/折叠。
     if(e.target.closest('[data-ph-finish]'))return;
+    const recLink=e.target.closest('[data-ph-open-rec]');
+    if(recLink){e.preventDefault();e.stopPropagation();openPhRecord(parseInt(recLink.dataset.phOpenRec,10));return;}
+    const vg=e.target.closest('[data-ph-visit-toggle]');
+    if(vg){const k=vg.dataset.phVisitToggle;_phOpenVisits[k]=!_phOpenVisits[k];renderPhOrderTree();return;}
     const oc=e.target.closest('[data-ph-order]');
     if(oc&&oc.dataset.phOrder){const k=oc.dataset.phOrder;_phOpenOrders[k]=!_phOpenOrders[k];renderPhOrderTree();return;}
     const pc=e.target.closest('[data-ph-plan]');
     if(pc&&pc.dataset.phPlan){const k=pc.dataset.phPlan;_phOpenPlans[k]=!_phOpenPlans[k];renderPhOrderTree();return;}
   });
+  const allBtn=$('ph-visit-toggle-all');
+  if(allBtn)allBtn.addEventListener('click',e=>{
+    e.stopPropagation();e.preventDefault();
+    const allOpen=Object.keys(_phOpenVisits).length>0&&Object.keys(_phOpenVisits).every(k=>_phOpenVisits[k]);
+    Object.keys(_phOpenVisits).forEach(k=>{_phOpenVisits[k]=!allOpen;});
+    renderPhOrderTree();
+  });
 }
 // ===== 患者详情：新增单据（选模板 → 建/复用会话 → 原地编辑 → record/save） =====
 let _phNewTpls=[];
-function openPhNewDoc(autoKind){
+async function openPhNewDoc(autoKind){
   const sel=$('ph-new-tpl');if(!sel)return;
+  await ensureBootstrap(); // 历史患者轻初始化时模板按需加载
   _phNewTpls=latestPublished(); // 已发布的最新版本模板
   sel.innerHTML='<option value="">选择模板（已发布）</option>'+_phNewTpls.map(t=>
     '<option value="'+t.template_id+'" data-kind="'+(t.kind||'assessment')+'">'+esc(t.name)+(t.kind==='log'?'（记录单）':'（评定单）')+'</option>').join('');
   if(state.editingRecordId||state.phDocNew)exitPhRecordEdit();
   $('ph-new-doc').hidden=false;
-  $('ph-new-hint').textContent='新患者首次填写：选模板后点「开始填写」，保存在该患者名下。';
-  $('ph-new-period-wrap').hidden=true;
+  $('ph-new-hint').textContent='选模板后点「开始填写」；评定单的期别在单据内勾选「评定时间」确定。';
   if(autoKind==='log'||autoKind==='assessment'){
     const opt=Array.from(sel.options).find(o=>o.dataset.kind===autoKind);
     if(opt){sel.value=opt.value;sel.dispatchEvent(new Event('change'));}
@@ -3594,7 +3943,7 @@ async function startNewPhDoc(){
     state.session=session;
     state.fillTemplate=t.schema;
     state.fillValues={};
-    if(periodMode){state.activePeriod=$('ph-new-period').value||'initial';state.activeStage='';state.fillValues.__stage='';}
+    if(periodMode){state.activePeriod='';state.activeStage='';state.fillValues.__stage='';}
     else{state.activePeriod='';state.activeStage=(t.schema.sheet&&t.schema.sheet.stages||[])[0]||'';if(state.activeStage)state.fillValues.__stage=state.activeStage;}
     state.record=null;
     state.rrExpanded.clear();
@@ -3605,74 +3954,163 @@ async function startNewPhDoc(){
     closePhNewDoc();
     const paper=$('ph-paper');
     paper.innerHTML=renderTemplate(t.schema,state.fillValues,'edit',state.activeStage);
+    autoSizeEditAreas(paper);
     pageMargins(t.schema);
     const bar=$('ph-edit-bar');
     if(bar){bar.hidden=false;bar.querySelector('[data-edit-desc]').textContent=
       '正在新建'+(tpl.kind==='log'?'治疗记录单':'评定单')+'：'+(tpl.name||tpl.sheet_code||'')+'（保存后归入患者 '+pid+'）。';}
     $('ph-info').textContent='可直接在下方纸张中填写，完成后点「保存并返回预览」，或点「取消」放弃。';
-    const label=periodMode?(' · '+PERIOD_NAMES[state.activePeriod]):'';
+    const label=periodMode?'（请在单据内勾选「评定时间」对应期别）':'';
     toast('已进入新建填写'+label);
     paper.scrollIntoView({behavior:'smooth',block:'nearest'});
   }catch(e){toast('新建失败：'+e.message,true);}
 }
-// 单据列表：紧凑表格 + 类型过滤，避免卡片列表浪费纵向空间
+// 单据列表：按住院次数分组折叠 + 组内分页，展示治疗项目与记录单起止日期/治疗次数
+const PH_REC_PAGE_SIZE=8;
+let _phOpenGroups={},_phGroupPages={},_phGroupsInit=false;
+function kindOf(r){return (r&&r.kind)||'assessment';}
+function _phShortItem(s){return String(s||'').replace(/（康复）|\(康复\)/g,'').trim();}
+function _phVisitItems(visitNo){
+  const src=(_phData&&(_phData.orders||_phData.plans))||[],seen=[],out=[];
+  src.forEach(o=>{
+    if(visitNo&&String(o.visit_no||'')!==String(visitNo))return;
+    const name=_phShortItem(o.item_name);
+    if(name&&seen.indexOf(name)<0){seen.push(name);out.push(name);}
+  });
+  return out;
+}
+function _phRecordItems(r){
+  if(kindOf(r)==='log'){
+    const name=_phShortItem(r.item_name);
+    if(name)return [name];
+    if(r.period){
+      const o=((_phData&&_phData.orders)||[]).find(x=>String(x.his_order_id||'')===String(r.period))
+        ||((_phData&&_phData.plans)||[]).find(x=>String(x.his_order_id||'')===String(r.period));
+      if(o&&o.item_name){const n=_phShortItem(o.item_name);if(n)return [n];}
+    }
+  }
+  return _phVisitItems(r.visit_no);
+}
+function _phLogDates(r){
+  const v=r.values||{};
+  if(r.start_date||r.end_date)return [r.start_date||'',r.end_date||''];
+  const keys=Object.keys(v).filter(k=>/日期/.test(k)&&/#/.test(k)).sort((a,b)=>+a.split('#')[1]-+b.split('#')[1]);
+  const dates=keys.map(k=>String(v[k]||'').slice(0,10)).filter(Boolean);
+  if(dates.length)return [dates[0],dates[dates.length-1]];
+  const m=String(r.date_range||'').match(/(\d{4}-\d{2}-\d{2})/g)||[];
+  return m.length?[m[0],m[m.length-1]]:['',''];
+}
+function _phLogCount(r){
+  if(r.session_count!=null&&r.session_count!=='')return Number(r.session_count);
+  const m=String(r.date_range||'').match(/共(\d+)次/);
+  if(m)return Number(m[1]);
+  const v=r.values||{},keys=Object.keys(v).filter(k=>/日期/.test(k)&&/#/.test(k));
+  return keys.length;
+}
 function renderPhRecords(){
   const all=(_phData&&_phData.records)||[];
-  const kindOf=(r)=>r.kind||'assessment';
   const counts={
     all:all.length,
-    assessment:all.filter(r=>kindOf(r)==='assessment').length,
+    assessment:all.filter(r=>kindOf(r)!=='log').length,
     log:all.filter(r=>kindOf(r)==='log').length,
   };
-  document.querySelectorAll('#ph-record-filter button').forEach(b=>{
+  document.querySelectorAll('#ph-record-filter button[data-ph-filter]').forEach(b=>{
     b.classList.toggle('active',b.dataset.phFilter===_phRecordFilter);
     const n=counts[b.dataset.phFilter];
     if(n!=null)b.textContent=(b.dataset.phFilter==='all'?'全部':b.dataset.phFilter==='log'?'记录单':'评定单')+'（'+n+'）';
   });
   $('ph-records-n').textContent='('+all.length+')';
-  if(!all.length){$('ph-record-list').innerHTML='<p class="ph-empty">暂无历史文书单据</p>';return;}
+  const box=$('ph-record-list'),prevTop=box.scrollTop;
+  if(!all.length){box.innerHTML='<p class="ph-empty">暂无历史文书单据</p>';return;}
   const rows=all.map((r,i)=>({r,i})).filter(({r})=>_phRecordFilter==='all'||kindOf(r)===_phRecordFilter);
-  if(!rows.length){$('ph-record-list').innerHTML='<p class="ph-empty">该类型暂无单据</p>';return;}
-  const ST={submitted:'已提交',draft:'未提交'};
+  if(!rows.length){box.innerHTML='<p class="ph-empty">该类型暂无单据</p>';return;}
+  const visits=_phData.visits||[];
+  const visitOf=no=>visits.find(v=>String(v.visit_no||'')===String(no||''));
+  const groups=new Map();
+  rows.forEach(row=>{
+    const key=String(row.r.visit_no||'未关联就诊');
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(row);
+  });
+  const sorted=Array.from(groups.entries()).map(([key,items])=>{
+    const v=visitOf(key);
+    const latest=(items[0]&&(items[0].r.submitted_at||items[0].r.updated_at))||'';
+    return {key,items,seq:v&&v.visit_seq!=null?Number(v.visit_seq):-1,admit:(v&&v.admit_date)||'',latest};
+  }).sort((a,b)=>b.seq-a.seq||String(b.latest).localeCompare(String(a.latest)));
+  if(!_phGroupsInit){
+    _phGroupsInit=true;_phOpenGroups={};_phGroupPages={};
+    if(sorted[0])_phOpenGroups[sorted[0].key]=true; // 默认只展开最新一次住院
+  }
+  Object.keys(_phOpenGroups).forEach(k=>{if(!groups.has(k))delete _phOpenGroups[k];});
+  const allOpen=sorted.length>0&&sorted.every(g=>_phOpenGroups[g.key]);
+  const toggleBtn=$('ph-rec-toggle-all');
+  if(toggleBtn)toggleBtn.textContent=allOpen?'收起全部':'展开全部';
+
   const rowHtml=({r,i})=>{
-    const kind=kindOf(r),isLog=kind==='log',v=r.values||{};
-    let primary='',secondary='';
+    const isLog=kindOf(r)==='log';
+    const docName=isLog?'康复治疗记录单':(r.name||r.sheet_code||'评定单');
+    const items=_phRecordItems(r);
+    const itemHtml=items.length
+      ? '<div class="rec-items" title="'+esc(items.join('、'))+'">'+items.slice(0,2).map(t=>'<span class="rec-item">'+esc(t)+'</span>').join('')
+        +(items.length>2?'<span class="rec-item more">+'+(items.length-2)+'</span>':'')+'</div>'
+      : '<span class="ph-doc-kind">—</span>';
+    let sub='',periodText='',countHtml='—';
     if(isLog){
-      const itemKey=Object.keys(v).find(k=>/治疗方案/.test(k)&&!/#/.test(k));
-      primary=itemKey?(v[itemKey]||''):'';
-      const dateKeys=Object.keys(v).filter(k=>/row\.日期/.test(k)).sort((a,b)=>{
-        const na=/#/.test(a)?+a.split('#')[1]:0,nb=/#/.test(b)?+b.split('#')[1]:0;return na-nb;
-      });
-      const dates=dateKeys.map(k=>v[k]).filter(Boolean);
-      if(dates.length)secondary=dates[0]+(dates.length>1?' ~ '+dates[dates.length-1]:'')+' · 共'+dates.length+'次';
+      const [s,e]=_phLogDates(r);
+      sub=(s||'—')+(e&&e!==s?' ~ '+e:'');
+      const n=_phLogCount(r);
+      countHtml=n?'<span class="rec-count"><b>'+n+'</b> 次</span>':'—';
     }else{
-      primary=r.name||r.sheet_code||'评定单';
-      secondary=r.period?(PERIOD_NAMES[r.period]||r.period):(r.session_stage?(STAGE_NAMES[r.session_stage]||r.session_stage):'');
+      periodText=r.period?(PERIOD_NAMES[r.period]||r.period):(r.session_stage?(STAGE_NAMES[r.session_stage]||r.session_stage):'');
     }
-    if(r.visit_no)secondary=(secondary?secondary+' · ':'')+'就诊'+r.visit_no;
-    const badge=kindOf(r)==='log'
-      ? '<span class="ph-doc-kind log">治疗记录</span>'
-      : '<span class="ph-doc-kind">评定</span>';
-    const status=r.status==='submitted'?'已提交':'未提交';
+    const badge=isLog?'<span class="ph-doc-kind log">治疗记录</span>':'<span class="ph-doc-kind">评定</span>';
     const time=(r.submitted_at||r.updated_at||'—').slice(0,16);
     return '<tr data-ph="'+i+'"'+(i===_phActive?' class="active"':'')+'>'+
       '<td>'+badge+'</td>'+
-      '<td><div class="rec-title" title="'+esc(primary||'康复治疗记录单')+'">'+esc(primary||(isLog?'康复治疗记录单':'评定单'))+'</div></td>'+
-      '<td><div class="rec-sub" title="'+esc(secondary)+'">'+esc(secondary||'—')+'</div></td>'+
-      '<td class="rec-time">'+esc(time)+'</td>'+
-      '<td class="rec-status'+(r.status==='submitted'?' ok':' warn')+'">'+esc(ST[r.status]||r.status||'—')+'</td>'+
+      '<td><div class="rec-title" title="'+esc(docName)+'">'+esc(docName)+'</div>'+(sub?'<div class="rec-sub" title="'+esc(sub)+'">'+esc(sub)+'</div>':'')+'</td>'+
+      '<td>'+itemHtml+'</td>'+
+      '<td>'+countHtml+'</td>'+
+      '<td class="rec-period">'+esc(periodText||'—')+'</td>'+
+      '<td class="rec-time" title="'+esc(time)+'">'+esc(time)+'</td>'+
+      '<td class="rec-status ok">'+esc(recordStatusText(r.status))+'</td>'+
       '<td class="rec-op"><button type="button" class="ph-edit-btn" data-ph-edit="'+i+'">编辑</button></td></tr>';
   };
-  $('ph-record-list').innerHTML='<table class="rec-table"><thead><tr>'+
-    '<th>类型</th><th>单据 / 项目</th><th>期别 / 记录范围</th><th>提交时间</th><th>状态</th><th style="text-align:right">操作</th>'+
-    '</tr></thead><tbody>'+rows.map(rowHtml).join('')+'</tbody></table>';
+  const groupHtml=g=>{
+    const open=!!_phOpenGroups[g.key],v=visitOf(g.key);
+    const assess=g.items.filter(x=>kindOf(x.r)!=='log').length,logs=g.items.length-assess;
+    const pages=Math.ceil(g.items.length/PH_REC_PAGE_SIZE);
+    const cur=Math.min(Math.max(1,Number(_phGroupPages[g.key]||1)),pages);
+    const slice=g.items.slice((cur-1)*PH_REC_PAGE_SIZE,cur*PH_REC_PAGE_SIZE);
+    const pk=esc(g.key);
+    return '<section class="ph-doc-group-box'+(open?' is-open':'')+'">'+
+      '<button type="button" class="ph-doc-group" data-ph-group="'+pk+'" aria-expanded="'+(open?'true':'false')+'">'+
+        '<i class="ph-doc-caret"></i>'+
+        '<span class="ph-doc-grp-title">'+(v&&v.visit_seq!=null?('第'+esc(v.visit_seq)+'次入院'):'未关联住院')+(g.key!=='未关联就诊'?' · '+pk:'')+'</span>'+
+        (g.admit?'<span class="ph-doc-grp-date">'+esc(String(g.admit).slice(0,10))+'</span>':'')+
+        '<span class="ph-doc-grp-n">共 <b>'+g.items.length+'</b> 份'+(assess?' · 评定'+assess:'')+(logs?' · 记录'+logs:'')+'</span>'+
+      '</button>'+
+      (open?'<div class="ph-doc-grp-body"><table class="rec-table"><colgroup>'+
+        '<col style="width:66px"><col style="width:190px"><col style="width:190px"><col style="width:52px"><col style="width:56px"><col style="width:104px"><col style="width:56px"><col style="width:56px">'+
+        '</colgroup><thead><tr><th>类型</th><th>单据 / 起止日期</th><th>治疗项目</th><th>次数</th><th>期别</th><th>提交时间</th><th>状态</th><th style="text-align:right">操作</th></tr></thead><tbody>'+
+        slice.map(rowHtml).join('')+'</tbody></table>'+
+        (pages>1?'<div class="ph-doc-pager"><button type="button" data-ph-page-group="'+pk+'" data-ph-page="'+(cur-1)+'"'+(cur<=1?' disabled':'')+'>上一页</button><span>第 '+cur+' / '+pages+' 页</span><button type="button" data-ph-page-group="'+pk+'" data-ph-page="'+(cur+1)+'"'+(cur>=pages?' disabled':'')+'>下一页</button></div>':'')+
+        '</div>':'')+
+      '</section>';
+  };
+  box.innerHTML=sorted.map(groupHtml).join('');
+  box.scrollTop=prevTop;
 }
 async function viewPhRecord(i){
   const r=(_phData&&_phData.records||[])[i];if(!r)return;
   if(state.editingRecordId||state.phDocEdit||state.phDocNew)exitPhRecordEdit(); // 切换单据时若有未保存编辑/新建，丢弃并返回只读态
   _phActive=i;renderPhRecords();
   await renderRecordInto(r,$('ph-paper'),$('ph-info'),
-    '正在查看：'+(r.name||r.sheet_code||'单据')+' v'+r.form_version+' · 第'+r.revision+'版 · '+(r.status==='submitted'?'已提交':'未提交')+'（只读历史，可点右侧「编辑」修正）');
+    '正在查看：'+(r.name||r.sheet_code||'单据')+' v'+r.form_version+' · 第'+r.revision+'版 · '+recordStatusText(r.status)+'（只读历史，可点右侧「编辑」修正）');
+}
+// 治疗记录单列表里点「记录单」：按 record_id 定位并在下方预览区打开。
+function openPhRecord(recordId){
+  const idx=(_phData&&_phData.records||[]).findIndex(r=>Number(r.record_id)===Number(recordId));
+  if(idx>=0){viewPhRecord(idx);}
 }
 // 历史单据编辑：按当时模板版本（含已软删除）在下方预览区原地进入编辑态，走 /record/update 留痕保存。
 // 不再跳转到填单 Tab；保存/取消后都回到只读预览。
@@ -3694,50 +4132,59 @@ async function editPhRecord(i){
     state.rrExpanded.clear();
     state.phDocEdit=true; // 患者详情原地编辑：整单字段可改，不受阶段隔离
     _phEditIndex=i;
-    // 原地渲染：纸张本身就是编辑画布，无需跳 Tab。
+    // 原地渲染：纸张本身就是编辑画布，签名/删除签名按钮只在编辑态出现。
     const paper=$('ph-paper');
-    paper.innerHTML=renderTemplate(t.schema,state.fillValues,'edit',state.activeStage);
+    const ctx=await buildSignContext(r,t.schema);
+    window.__REHAB_SIGN_CTX__=ctx;
+    setSignRenderCtx(ctx);
+    try{paper.innerHTML=renderTemplate(t.schema,state.fillValues,'edit',state.activeStage);autoSizeEditAreas(paper);}
+    finally{clearSignRenderCtx();}
     pageMargins(t.schema);
     const bar=$('ph-edit-bar');
     if(bar){bar.hidden=false;bar.querySelector('[data-edit-desc]').textContent=
-      '正在编辑 #'+r.record_id+'（'+(r.name||r.sheet_code||'单据')+' v'+r.form_version+'，原第'+r.revision+'版）。保存后升为第'+(Number(r.revision)+1)+'版，不回退提交/签名状态。';}
+      '正在编辑 #'+r.record_id+'（'+(r.name||r.sheet_code||'单据')+' v'+r.form_version+'，原第'+r.revision+'版）。保存后升为第'+(Number(r.revision)+1)+'版，不回退签名状态。';}
     $('ph-info').textContent='可直接在下方纸张中修改，完成后点「保存并返回预览」，或点「取消」放弃。';
     paper.scrollIntoView({behavior:'smooth',block:'nearest'});
     toast('已进入编辑，可直接在下方纸张修改');
   }catch(e){toast('载入编辑失败：'+e.message,true);}
 }
-// 保存历史单据编辑：走 /record/update 原地升版留痕，成功后回到只读预览。
-async function phEditSave(){
+// 保存历史单据编辑：走 /record/update 原地升版留痕；默认回到只读预览。
+// keepEdit=true 供签名前保存使用：只落库并刷新本地缓存/版本号，保持编辑态与签名上下文。
+async function phEditSave(opts){
+  const keepEdit=!!(opts&&opts.keepEdit);
   // 新建单据：走 record/save（会话 + 模板 + 期别），保存后回到患者详情。
   if(state.phDocNew){
     if(!state.session||!state.fillTemplate){toast('会话或模板未就绪',true);return;}
     try{
-      const periodMode=isPeriodMode(state.fillTemplate);
-      const values=periodMode&&state.activePeriod?applyPeriodValues(state.fillValues,state.fillTemplate,state.activePeriod):state.fillValues;
+      const periodMode=isPeriodMode(state.fillTemplate),period=periodMode?detectPeriodFromValues(state.fillValues,state.fillTemplate):'';
+      if(periodMode&&!period){toast('请先在单据里勾选「评定时间」对应的期别',true);return;}
+      const values=periodMode?applyPeriodValues(state.fillValues,state.fillTemplate,period):state.fillValues;
       const item=await api('/rehab/forms/record/save',{
-        session_id:state.session.session_id,template_id:Number(state.phDocNew.template_id),
-        period:periodMode?state.activePeriod:'',values:values,operator:state.operator,confirm:true});
+        session_id:state.session.session_id,template_id:Number(state.phDocNew.template_id),period:period,values:values,operator:state.operator,confirm:true});
       const pid=_phCurrentPid;
       exitPhRecordEdit();
       toast('已新建单据 #'+item.record_id);
       await openPatient(pid);
-    }catch(e){toast(e.message,true);}
-    return;
+      return item;
+    }catch(e){throw e;}
   }
   if(!state.editingRecordId||!state.fillTemplate){toast('当前没有正在编辑的单据',true);return;}
   try{
     const periodMode=isPeriodMode(state.fillTemplate);
     const values=periodMode&&state.activePeriod?applyPeriodValues(state.fillValues,state.fillTemplate,state.activePeriod):state.fillValues;
-    const item=await api('/rehab/forms/record/update',{record_id:state.editingRecordId,values:values,operator:state.operator,confirm:true});
+    const item=await api('/rehab/forms/record/update',{record_id:state.editingRecordId,expected_revision:state.record&&state.record.revision,values:values,operator:state.operator,confirm:true});
     // 更新本地记录缓存，回到预览时展示最新值与版本。
     if(_phEditIndex!=null&&_phData&&_phData.records&&_phData.records[_phEditIndex]){
       Object.assign(_phData.records[_phEditIndex],{values:values,revision:item.revision,updated_at:item.updated_at,updated_by:item.updated_by,status:item.status||_phData.records[_phEditIndex].status});
     }
     state.record=item;
-    exitPhRecordEdit();
-    toast('已保存为第'+item.revision+'版');
-    if(_phEditIndex!=null)viewPhRecord(_phEditIndex);
-  }catch(e){toast(e.message,true);}
+    if(!keepEdit){
+      const savedIdx=_phEditIndex;exitPhRecordEdit();
+      toast('已保存为第'+item.revision+'版');
+      if(savedIdx!=null)viewPhRecord(savedIdx);
+    }
+    return item;
+  }catch(e){throw e;}
 }
 function exitPhRecordEdit(){
   state.editingRecordId=0;state.phDocEdit=false;state.phDocNew=null;_phEditIndex=null;
@@ -4773,6 +5220,7 @@ async function refreshBootstrap(){
     const inc=$('show-deleted')&&$('show-deleted').checked;
     // 类型筛选只在表格渲染层做：state.templates 仍保留全部，供填单下拉/预览复用。
     const data=await api(q('/rehab/forms/bootstrap',{operator:state.operator,include_deleted:inc?'true':'',}));
+    _bootstrapLoaded=true;
     state.templates=data.templates||[];renderTemplateRows();renderFillTemplates();
   }catch(e){toast(e.message,true);}
 }
@@ -4822,7 +5270,7 @@ function renderTemplateRows(){
   // 记录单也纳入模板列表统一管理，可用设计器编辑结构；与评估单以 badge 区分。
   const emptyRow='<tr><td colspan="10" class="hint">'+(typeFilter?'该类型下暂无模板。':'暂无模板，先导入 docx 草稿。')+'</td></tr>';
   if(!window.RehabPager){$('template-rows').innerHTML=items.length?items.map(renderTplRow).join(''):emptyRow;return;}
-  if(window._tplPager)window._tplPager.setRows(items);
+  if(window._tplPager&&window._tplPager.isAlive&&window._tplPager.isAlive())window._tplPager.setRows(items);
   else window._tplPager=window.RehabPager.create({mount:'template-rows',pager:'template-pager',rows:items,
     render:renderTplRow,empty:emptyRow});
 }
@@ -4839,21 +5287,22 @@ function renderTplRow(t){
         : '<button data-load-template="'+t.template_id+'">载入编辑</button> <button data-edit-template="'+t.template_id+'">改名/备注</button> <button data-publish-template="'+t.template_id+'">发布</button> <button class="danger" data-delete-template="'+t.template_id+'">删除</button>');
     const remark=del&&t.deleted_by?esc(t.remark||'—')+'（'+esc(t.deleted_by)+' 删除）':esc(t.remark||'—');
     const typeBadge=isLog?'<span class="badge log" title="简单记录单：按日期追加记录行，保存即发布新版本">记录单</span> ':'';
-    const typeLabel=ttype==='custom'?'自定义':'HIS 导入';
+    const typeLabel=ttype==='custom'?'自定义':'HIS 导入'; // 列口径：名称/类型/版本/状态/字段数/备注/创建人/创建时间/编辑时间/操作，单据编号不展示
     return '<tr'+(del?' class="row-deleted"':'')+'>'+
       '<td><div class="tpl-name">'+typeBadge+esc(t.name||'未命名')+'</div></td>'+
       '<td><span class="badge '+esc(ttype)+'" title="模板来源，可在改名/备注中修改">'+typeLabel+'</span></td>'+
-      '<td><span class="tpl-code" title="单据编号（技术标识，不随意修改）">'+esc(t.sheet_code)+'</span></td>'+
       '<td>v'+esc(t.version)+'</td>'+
       '<td><span class="badge '+statusCls+'">'+statusLabel+'</span></td>'+
       '<td>'+esc(t.field_count||'-')+'</td>'+
       '<td class="tpl-remark">'+remark+'</td>'+
+      '<td class="tpl-creator">'+esc(t.created_by||'-')+'</td>'+
       '<td class="tpl-time" title="'+esc(t.created_at||'')+'">'+fmtTime(t.created_at)+'</td>'+
       '<td class="tpl-time" title="'+esc(t.updated_at||'')+'">'+fmtTime(t.updated_at)+'</td>'+
       '<td class="tpl-ops">'+ops+'</td>'+
     '</tr>';
 }
 async function doImport(){
+  if(!_importFilesLoaded)await loadImportFiles();
   const file=$('import-file').value;if(!file){toast('请先选择 docx 文件',true);return;}
   try{
     const data=await api('/rehab/forms/import',{file:file,operator:state.operator});
@@ -4930,7 +5379,6 @@ async function doPublish(){
   try{await api('/rehab/forms/template/publish',{template_id:state.lastTemplateId,operator:state.operator,confirm:true});await refreshBootstrap();toast('模板已发布');}
   catch(e){toast(e.message,true);}
 }
-function cellOfSelection(){return state.selected&&state.selected.cell;}
 function tableBlock(){const b=state.draft&&state.draft.blocks&&state.draft.blocks[state.selected&&state.selected.blockIndex];return b&&b.kind==='table'?b:null;}
 // 复制整行到上方/下方：走统一的 key 重建管线（字段全新 key，show_if/computed/bind 引用同步改写），
 // 避免直接深拷贝造成字段 key 重复。源行不变，副本可通过撤销恢复。
@@ -4983,17 +5431,6 @@ function insertRowByIndex(r,before){
   state.propTab='cell';state.multi=[];state.anchor=null;clearPartMulti();
   renderDesigner();renderProps();
   toast(before?'已在上方插入一行':'已在下方插入一行',false,{label:'撤销',fn:undo});
-}
-async function deleteRowByIndex(r){
-  if(!await askConfirm('确定删除第 '+(r+1)+' 行？此操作可通过撤销恢复。','删除整行'))return false;
-  const b=tableBlock();if(!b||!b.rows[r])return false;
-  pushHistory();
-  b.rows.splice(r,1);
-  b.rows.forEach((row,i)=>{row.r=i;(row.cells||[]).forEach(cell=>cell.r=i);});
-  state.selected=null;state.multi=[];state.anchor=null;clearPartMulti();
-  renderDesigner();renderProps();
-  toast('已删除第 '+(r+1)+' 行',false,{label:'撤销',fn:undo});
-  return true;
 }
 // 批量操作引用：从多选里按「块 + 行对象 / 单元格对象」去重，避免合并格跨列时重复处理。
 function selectedRowRefs(){
@@ -5262,7 +5699,7 @@ function openCellContext(e){
 function refreshRecordInfo(){
   const item=state.record;if(!item)return;
   const p=isPeriodMode(state.fillTemplate)&&item.period?(' · '+PERIOD_NAMES[item.period]):'';
-  $('record-info').textContent='记录 #'+item.record_id+' 第'+item.revision+'版 '+item.status+p;
+  $('record-info').textContent='记录 #'+item.record_id+' 第'+item.revision+'版 '+recordStatusText(item.status)+p;
 }
 async function fillSave(){
   // 历史单据编辑统一走预览区的「保存并返回预览」，此处仅做保护性委托。
@@ -5273,23 +5710,8 @@ async function fillSave(){
     const values=periodMode&&state.activePeriod?applyPeriodValues(state.fillValues,state.fillTemplate,state.activePeriod):state.fillValues;
     const item=await api('/rehab/forms/record/save',{session_id:state.session.session_id,template_id:Number($('fill-template').value),period:periodMode?state.activePeriod:'',values:values,operator:state.operator,confirm:true});
     state.fillValues=values;state.record=item;refreshRecordInfo();toast('填写已保存');
-  }catch(e){toast(e.message,true);}
-}
-async function fillSubmit(){
-  if(!state.record){toast('请先保存填写',true);return;}
-  try{const item=await api('/rehab/forms/record/submit',{record_id:state.record.record_id,operator:state.operator,confirm:true});state.record=item;refreshRecordInfo();toast('已提交');}
-  catch(e){toast(e.message,true);}
-}
-async function fillSign(){
-  if(!state.record){toast('请先保存填写',true);return;}
-  if(!await askConfirm('确定标记该记录已签名？\n签名人：'+state.operator+'（仅记录签名状态与时间，CA 电子签名需另行完成）','签名留痕'))return;
-  try{
-    const item=await api('/rehab/forms/record/sign',{record_id:state.record.record_id,operator:state.operator,confirm:true});
-    state.record=item;
-    const p=isPeriodMode(state.fillTemplate)&&item.period?(' · '+PERIOD_NAMES[item.period]):'';
-    $('record-info').textContent='记录 #'+item.record_id+' '+item.status+p+(item.signed_by?' · '+esc(item.signed_by):'');
-    toast('已标记签名');
-  }catch(e){toast(e.message,true);}
+    await refreshFillSignContext();
+  }catch(e){throw e;}
 }
 async function openSession(id){
   try{
@@ -5307,6 +5729,9 @@ function switchTab(name){
     return;
   }
   document.querySelectorAll('.panel').forEach(p=>p.classList.toggle('active',p.id==='panel-'+name));
+  // 轻量入口（历史患者）切回设计/填单/模板页时按需补齐初始化。
+  if(name==='design'||name==='fill'||name==='templates')ensureBootstrap();
+  if(name==='design'||name==='fill'){if(!_prefsLoaded)loadPresetPrefs();}
   // 离开患者详情时清理原地编辑/新建态，避免在线填单画布被错误指向 ph-paper。
   if(name!=='history'&&(state.editingRecordId||state.phDocEdit||state.phDocNew))exitPhRecordEdit();
   if(name==='history'&&!_phLoaded){_phLoaded=true;loadPatientList(1);}
@@ -5314,6 +5739,9 @@ function switchTab(name){
   if(name==='fill'&&!_demoSessionReady&&typeof ensureDemoSession==='function'){
     _demoSessionReady=true;ensureDemoSession();
   }
+  // 引擎内部切换面板（如模板列表「载入编辑」→ switchTab('design')）后通知外层宿主，
+  // 让 OA 主数据页的 el-tabs 高亮同步，不依赖用户再次点击外层 tab。
+  if(typeof window.__REHAB_ON_TAB__==='function')window.__REHAB_ON_TAB__(name);
 }
 document.querySelectorAll('.tabs > .tab').forEach(t=>t.addEventListener('click',()=>switchTab(t.dataset.tab)));
 $('field-library').addEventListener('click',e=>{
@@ -5808,6 +6236,7 @@ $('outline-list').addEventListener('click',async e=>{
 });
 $('btn-refresh').addEventListener('click',refreshBootstrap);
 $('btn-import').addEventListener('click',doImport);
+$('import-file').addEventListener('focus',loadImportFiles);
 $('btn-save-all').addEventListener('click',doSaveAll);
 $('btn-save').addEventListener('click',doSave);
 $('btn-publish').addEventListener('click',doPublish);
@@ -5978,8 +6407,8 @@ function loadFillRecord(){
   if(periodMode&&period)values=applyPeriodValues(values,state.fillTemplate,period);
   state.fillValues=values;state.record=rec||null;state.rrExpanded.clear();
   const label=periodMode?(' · '+PERIOD_NAMES[period]):'';
-  $('record-info').textContent=(rec?'记录 #'+rec.record_id+' 第'+rec.revision+'版 '+rec.status:'新记录')+label;
-  $('fill-canvas').innerHTML=renderTemplate(state.fillTemplate,state.fillValues,'edit',state.activeStage);
+  $('record-info').textContent=(rec?'记录 #'+rec.record_id+' 第'+rec.revision+'版 '+recordStatusText(rec.status):'新记录')+label;
+  renderFillCanvas();refreshFillSignContext().catch(e=>toast(e.message,true));
   document.querySelectorAll('#period-tabs button').forEach(b=>b.classList.toggle('active',b.dataset.period===state.activePeriod));
 }
 $('fill-template').addEventListener('change',async()=>{
@@ -5990,7 +6419,7 @@ $('fill-template').addEventListener('change',async()=>{
     const periodMode=isPeriodMode(t.schema);
     const stages=(t.schema.sheet&&t.schema.sheet.stages)||[];
     $('period-picker').style.display=periodMode?'':'none';
-    $('fill-stage').style.display=periodMode?'none':'';
+    // 填写阶段选择器已移除：阶段由模板/期别自动确定，无需手动切换显示
     if(periodMode){
       // 默认初期；若已有某期记录则优先载入该期。
       const recs=(state.session&&state.session.records)||[];
@@ -6001,8 +6430,8 @@ $('fill-template').addEventListener('change',async()=>{
       state.activePeriod='';
       const anyRec=recs0(id);
       state.activeStage=anyRec&&stages.includes(anyRec.values&&anyRec.values.__stage)?anyRec.values.__stage:(state.session&&stages.includes(state.session.stage)?state.session.stage:(stages[0]||''));
-      $('fill-stage').innerHTML='<option value="">填写阶段</option>'+stages.map(s=>'<option value="'+esc(s)+'">'+esc(STAGE_NAMES[s]||s)+'</option>').join('');
-      $('fill-stage').value=state.activeStage;
+      // 填写阶段选择器已移除：activeStage 已按已有记录/会话/首阶段推导
+      // 推导结果仍用于阶段字段的只读隔离，不再回写选择器
     }
     loadFillRecord();
     if(state.activeStage)state.fillValues.__stage=state.activeStage;
@@ -6017,7 +6446,7 @@ $('period-tabs').addEventListener('click',e=>{
   state.activePeriod=btn.dataset.period;
   loadFillRecord();
 });
-$('btn-load-record').addEventListener('click',()=>{$('fill-template').dispatchEvent(new Event('change'));});
+// 载入已有记录按钮已移除：fill-template 的 change 会自动调用 loadFillRecord()
 
 // ===== 记录单结构编辑（表头字段 + 记录列）=====
 // 就地修改 working schema 的 parts，保留原 row/colSpan/换行结构；字段 key 永不变，历史值不丢。
@@ -6192,11 +6621,11 @@ $('hist-patient').addEventListener('keydown',e=>{if(e.key==='Enter')openHistory(
 $('hist-close').addEventListener('click',closeHistory);
 $('history-modal').addEventListener('click',e=>{if(e.target===$('history-modal'))closeHistory();});
 $('hist-list').addEventListener('click',e=>{const it=e.target.closest('[data-hist]');if(it)viewHistItem(Number(it.dataset.hist));});
-function phReadFilters(){_phKeyword=$('ph-keyword').value.trim();_phAdmitFrom=$('ph-admit-from').value.trim();_phAdmitTo=$('ph-admit-to').value.trim();}
+function phReadFilters(){_phKeyword=$('ph-keyword').value.trim();_phAdmitFrom=$('ph-admit-from').value.trim();_phAdmitTo=$('ph-admit-to').value.trim();_phItem=$('ph-item')?$('ph-item').value:'';_phOrderStatus=$('ph-order-status')?$('ph-order-status').value:'';} function phLoadItems(){api(q('/rehab/clinical/treatment-items',{page:1,page_size:200})).then(d=>{const sel=$('ph-item');if(sel&&d&&d.rows)sel.innerHTML='<option value="">全部项目</option>'+d.rows.map(it=>'<option value="'+esc(it.item_code)+'">'+esc(it.item_name||it.item_code)+'</option>').join('');}).catch(()=>{});}
 $('ph-search').addEventListener('click',()=>{phReadFilters();loadPatientList(1);});
 $('ph-keyword').addEventListener('keydown',e=>{if(e.key==='Enter'){phReadFilters();loadPatientList(1);}});
 if($('ph-reset'))$('ph-reset').addEventListener('click',()=>{
-  $('ph-keyword').value='';$('ph-admit-from').value='';$('ph-admit-to').value='';phReadFilters();loadPatientList(1);
+  $('ph-keyword').value='';$('ph-admit-from').value='';$('ph-admit-to').value='';if($('ph-item'))$('ph-item').value='';if($('ph-order-status'))$('ph-order-status').value='';phReadFilters();loadPatientList(1);
 });
 $('ph-patient-list').addEventListener('click',e=>{const tr=e.target.closest('[data-ph-pid]');if(tr)openPatient(tr.dataset.phPid);});
 $('ph-pager').addEventListener('click',e=>{const b=e.target.closest('[data-ph-page]');if(b&&!b.disabled)loadPatientList(Number(b.dataset.phPage));});
@@ -6204,21 +6633,88 @@ $('ph-back').addEventListener('click',backToPatientList);
 bindPhTreeEvents();
 $('ph-stats').addEventListener('click',e=>{
   const s=e.target.closest('[data-ph-jump]');if(!s)return;
-  const d=document.querySelector('.ph-grid details[data-ph-key="'+s.dataset.phJump+'"]')||
-    document.querySelector('details[data-ph-key="'+s.dataset.phJump+'"]');
+  const key=s.dataset.phJump==='orders'?'visits':s.dataset.phJump; // 医嘱已并入住院就诊分组
+  const d=document.querySelector('.ph-grid details[data-ph-key="'+key+'"]')||
+    document.querySelector('details[data-ph-key="'+key+'"]');
   if(d){d.open=true;d.scrollIntoView({behavior:'smooth',block:'nearest'});}
 });
 $('ph-record-list').addEventListener('click',e=>{
   const eb=e.target.closest('[data-ph-edit]');
   if(eb){e.stopPropagation();editPhRecord(Number(eb.dataset.phEdit));return;}
+  const pg=e.target.closest('[data-ph-page-group]');
+  if(pg&&!pg.disabled){_phGroupPages[pg.dataset.phPageGroup]=Number(pg.dataset.phPage);renderPhRecords();return;}
+  const grp=e.target.closest('[data-ph-group]');
+  if(grp){const k=grp.dataset.phGroup;_phOpenGroups[k]=!_phOpenGroups[k];renderPhRecords();return;}
   const it=e.target.closest('tr[data-ph]');if(it)viewPhRecord(Number(it.dataset.ph));
 });
+if($('ph-rec-toggle-all'))$('ph-rec-toggle-all').addEventListener('click',()=>{
+  const shown=Array.from(document.querySelectorAll('#ph-record-list .ph-doc-group'));
+  const openAll=shown.length>0&&shown.every(b=>b.closest('.ph-doc-group-box').classList.contains('is-open'));
+  _phOpenGroups={};
+  if(!openAll)shown.forEach(b=>{_phOpenGroups[b.dataset.phGroup]=true;});
+  renderPhRecords();
+});
+// 文书签名位内联按钮：签名 / 删除本人签名；患者详情与在线填单画布共用
+async function handleSignAction(e){
+  const btn=e.target.closest('[data-sign-do],[data-sign-revoke]');
+  if(!btn)return;
+  e.stopPropagation();
+  const inFill=!!btn.closest('#fill-canvas');
+  const ctx=inFill?window.__FILL_SIGN_CTX__:window.__REHAB_SIGN_CTX__;
+  if(!ctx){toast('签名上下文未就绪',true);return;}
+  const sf=btn.dataset.signField||ctx.field||'';
+  const su=(window.__REHAB_SIGN_USER__||'').trim();
+  const idx=_phEditIndex!=null?_phEditIndex:_phActive,pid=_phCurrentPid;
+  try{
+    // 账号校验前置：未获取到云签账号时不产生任何确认/保存/签名请求。
+    if(!su){toast('未获取到云签账号，无法签名或撤销',true);return;}
+    const isSign=!!btn.dataset.signDo;
+    // 先确认再落库：取消时不触发 update/签名，也不会把编辑态切回预览。
+    if(isSign){
+      if(!await askConfirm('确定对该单据进行医生电子签名（云签+时间戳）？\n签名人：'+state.operator+'　云签账号：'+su,'医生签名'))return;
+    }else{
+      if(!await askConfirm('确定撤销本人对该单据的电子签名？\n撤销后签名图将清除，需重新签名。','撤销签名'))return;
+    }
+    // 仅签名确认后保存当前编辑并保持编辑态；撤销不保存，避免改动已签名记录或另插副本。
+    let savedItem=null;
+    if(isSign){
+      if(inFill)await fillSave();else savedItem=await phEditSave({keepEdit:true});
+    }
+    // 在线填单/新建单据首次签名时按钮上的 record_id 为空，落库后从保存结果或 state.record 取真实 ID。
+    const rid=String(savedItem&&savedItem.record_id
+      ||btn.dataset.signDo||btn.dataset.signRevoke
+      ||(state.record&&state.record.record_id)||ctx.record_id||'');
+    if(isSign){
+      await api('/rehab/clinical/sign/doctor',{
+        user_id:su,user_name:state.operator||'',
+        biz_type:'record',biz_id:rid,record_id:rid,
+        patient_name:ctx.patient_name||'',visit_no:ctx.visit_no||'',sign_field:sf,
+        confirm:true,backfill:true});
+      toast('电子签名完成，签名图已回填');
+    }else{
+      await api('/rehab/clinical/sign/revoke',{
+        user_id:su,user_name:state.operator||'',
+        biz_type:'record',biz_id:rid,record_id:rid,
+        sign_field:sf,confirm:true});
+      toast('已撤销本人签名，可重新签名');
+    }
+    if(inFill){
+      // 单一串行刷新：内部重新读取记录与签名状态，序号机制丢弃过期响应。
+      await refreshFillSignContext();
+    }else{
+      await openPatient(pid);
+      if(idx!=null&&_phData&&_phData.records&&_phData.records[idx])await viewPhRecord(idx);
+    }
+  }catch(err){toast(err.message,true);}
+}
+if($('ph-paper'))$('ph-paper').addEventListener('click',handleSignAction);
+if($('fill-canvas'))$('fill-canvas').addEventListener('click',handleSignAction);
 if($('btn-exit-edit'))$('btn-exit-edit').addEventListener('click',()=>{
   exitPhRecordEdit();
   $('fill-canvas').innerHTML='<p class="hint">可重新选择单据填写。</p>';
   toast('已退出编辑');
 });
-if($('ph-edit-save'))$('ph-edit-save').addEventListener('click',()=>phEditSave());
+if($('ph-edit-save'))$('ph-edit-save').addEventListener('click',()=>{phEditSave().catch(e=>toast(e.message,true));});
 if($('ph-edit-cancel'))$('ph-edit-cancel').addEventListener('click',()=>{
   const idx=_phEditIndex;exitPhRecordEdit();
   if(idx!=null)viewPhRecord(idx);
@@ -6232,36 +6728,19 @@ if($('ph-add-doc'))$('ph-add-doc').addEventListener('click',()=>openPhNewDoc());
 if($('ph-new-cancel'))$('ph-new-cancel').addEventListener('click',()=>{closePhNewDoc();});
 if($('ph-new-tpl'))$('ph-new-tpl').addEventListener('change',()=>{
   const opt=$('ph-new-tpl').selectedOptions[0],tpl=opt&&_phNewTpls.find(t=>t.template_id===Number(opt.value));
-  // 仅分期模板（period_mode=assess_time）显示期别选择；其余整单一次填完。
-  $('ph-new-period-wrap').hidden=!(tpl&&tpl.period_mode==='assess_time');
+  // 期别改由单据内「评定时间」勾选确定，弹框不再选择期别。
+  void tpl;
 });
 if($('ph-new-start'))$('ph-new-start').addEventListener('click',()=>startNewPhDoc());
-$('ph-grid').addEventListener('click',e=>{
-  const btn=e.target.closest('[data-table-page]');if(!btn||btn.disabled)return;
-  const wrap=btn.closest('[data-ph-table]');if(!wrap)return;
-  const size=Number(wrap.dataset.pageSize)||10,pages=Number(wrap.dataset.pages)||1;
-  let page=Number(wrap.dataset.page)||1;
-  page=btn.dataset.tablePage==='next'?Math.min(pages,page+1):Math.max(1,page-1);
-  wrap.dataset.page=String(page);
-  Array.from(wrap.querySelectorAll('tbody > tr')).forEach((tr,i)=>{
-    tr.hidden=i<(page-1)*size||i>=page*size;
-  });
-  const prev=wrap.querySelector('[data-table-page="prev"]'),next=wrap.querySelector('[data-table-page="next"]');
-  if(prev)prev.disabled=page<=1;
-  if(next)next.disabled=page>=pages;
-  const info=wrap.querySelector('.ph-page-info');
-  if(info)info.textContent=page+' / '+pages+'（共 '+wrap.querySelectorAll('tbody > tr').length+' 条）';
-});
-$('fill-stage').addEventListener('change',()=>{
-  if(!state.fillTemplate)return;
-  state.activeStage=$('fill-stage').value;
-  state.fillValues.__stage=state.activeStage;
-  state.rrExpanded.clear();
-  $('fill-canvas').innerHTML=renderTemplate(state.fillTemplate,state.fillValues,'edit',state.activeStage);
-});
+// 填写阶段选择已移除，阶段切换不再由用户手动触发：
+// activeStage 在选择模板时按已有记录 / 会话 / 首阶段一次性推导，
+// 随后编辑单据沿用该值，__stage 仍写入保存值用于阶段字段隔离。
+// 原 change 逻辑（更新 activeStage → 同步 __stage → 清空折叠 → 重渲染）
+// 已无触发入口，保留说明以防误恢复。
+// 不得再引用已移除的阶段选择器，否则会因元素缺失抛出 TypeError。
+// 本注释块仅为维持构建脚本的固定行边界，不参与运行。
 $('btn-fill-save').addEventListener('click',fillSave);
-$('btn-fill-submit').addEventListener('click',fillSubmit);
-$('btn-fill-sign').addEventListener('click',fillSign);
+document.addEventListener('input',e=>{autoSizeEditArea(e.target);});
 document.addEventListener('change',e=>{
   const el=e.target;if(!el.dataset||!el.dataset.key)return;
   if(el.type==='file'){
@@ -6271,7 +6750,7 @@ document.addEventListener('change',e=>{
     reader.onload=()=>{
       compressImage(reader.result,mime=>mime,data=>{
         state.fillValues[key]=data;
-        const c=activeEditCanvas();if(c)c.innerHTML=renderTemplate(state.fillTemplate,state.fillValues,'edit',state.activeStage);
+        renderFillCanvas();
         toast('图片已上传，记得点保存');
       });
     };
@@ -6346,7 +6825,7 @@ function onEditCanvasClick(e){
   const canvas=e.currentTarget;
   if(!state.fillTemplate)return;
   const imgDel=e.target.closest('[data-img-del]');
-  if(imgDel){delete state.fillValues[imgDel.dataset.imgDel];canvas.innerHTML=renderTemplate(state.fillTemplate,state.fillValues,'edit',state.activeStage);return;}
+  if(imgDel){delete state.fillValues[imgDel.dataset.imgDel];if(canvas.id==='fill-canvas')renderFillCanvas();else{canvas.innerHTML=renderTemplate(state.fillTemplate,state.fillValues,'edit',state.activeStage);autoSizeEditAreas(canvas);}return;}
   const add=e.target.closest('[data-repeat-add]'),del=e.target.closest('[data-repeat-del]');
   if(!add&&!del)return;
   const idx=add?Number(add.dataset.repeatAdd):Number(del.dataset.repeatDel);
@@ -6377,11 +6856,11 @@ function onEditCanvasClick(e){
     });
     state.fillValues[key]=current-1;
   }
-  canvas.innerHTML=renderTemplate(state.fillTemplate,state.fillValues,'edit',state.activeStage);
+  if(canvas.id==='fill-canvas')renderFillCanvas();else{canvas.innerHTML=renderTemplate(state.fillTemplate,state.fillValues,'edit',state.activeStage);autoSizeEditAreas(canvas);}
 }
 $('fill-canvas').addEventListener('click',onEditCanvasClick);
 if($('ph-paper'))$('ph-paper').addEventListener('click',onEditCanvasClick);
-$('operator').addEventListener('change',()=>{state.operator=$('operator').value.trim()||'刘春敏';refreshBootstrap();});
+$('operator').addEventListener('change',()=>{state.operator=$('operator').value.trim()||loginOperator();refreshBootstrap();});
 // 单条单据只读渲染（供「历次评估对比」单据并排视图通过 iframe 调用）。
 // 按记录保存时的 template_id 取当时模板版本，用与预览/打印完全相同的 renderTemplate 原样渲染；
 // 跳过设计器/填单/自动保存等全部初始化，保证并排加载快且只读。
@@ -6400,19 +6879,17 @@ async function renderRecordView(rid){
   // 单据并排视图：URL 带 view_record 时只渲染该条记录，跳过编辑器初始化。
   const _vr=new URLSearchParams(location.search).get('view_record');
   if(_vr&&/^\d+$/.test(_vr)){await renderRecordView(Number(_vr));return;}
-  state.operator=$('operator').value.trim()||'刘春敏';
-  await refreshBootstrap();
-  try{const data=await api(q('/rehab/forms/import/list',{operator:state.operator}));state.files=data.files||[];$('import-file').innerHTML='<option value="">选择 docx 原单</option>'+state.files.map(f=>'<option>'+esc(f)+'</option>').join('');}
-  catch(e){$('import-warn').textContent='docx 列表读取失败：'+e.message;}
-  renderFieldLibrary();
-  await loadPresetPrefs(); // 从后端加载全科共享的评分预设/收藏（失败回退本地缓存）
-  if(!await restoreLocalIfAny())loadDraft(blankTemplate(),'','custom');
-  initAutosave();
-  // 从顶部导航「历史患者」入口进入时，自动切到历史患者面板。
   const _qs=new URLSearchParams(location.search);
-  if(location.pathname==='/rehab-patient-history'||location.pathname==='/rehab-comparison'){
+  if($('operator')&&!$('operator').value.trim())$('operator').value=loginOperator();
+  state.operator=($('operator')&&$('operator').value.trim())||loginOperator();
+  // 轻量入口（历史患者/对比）：只并行拉患者列表与治疗项目，跳过模板/导入列表/预设/草稿初始化。
+  const _isHistoryEntry=location.pathname==='/rehab-patient-history'||location.pathname==='/rehab-comparison'
+    ||!!(_qs.get('patient_id')||'').trim();
+  if(_isHistoryEntry){
+    phLoadItems();
+    _phLoaded=true;
     switchTab('history');
-    // 康复工单跳转：URL 带 patient_id 时直接打开该患者详情（tab=docs 仅作来源标记）。
+    // 康复工单跳转：URL 带 patient_id 时直接打开该患者详情，不额外拉患者列表。
     const _pid=(_qs.get('patient_id')||'').trim();
     const _newKind=_qs.get('new');
     if(_pid){
@@ -6420,9 +6897,15 @@ async function renderRecordView(rid){
         // 工单「补记录/写评定」跳转：进入患者详情后自动展开新增单据并预选类型。
         if(_newKind==='log'||_newKind==='assessment')openPhNewDoc(_newKind);
       });
-    }
+    }else loadPatientList(1);
+    return;
   }
-  else if(location.pathname==='/rehab-clinical-admin'||location.pathname==='/rehab-forms-board')switchTab('admin-tasks');
+  // 设计器/填单页：三项互不依赖，并行加载；import/list 与 preset 内部均按需/并行。
+  await Promise.all([refreshBootstrap(),loadImportFiles(),loadPresetPrefs()]);
+  phLoadItems();
+  if(!await restoreLocalIfAny())loadDraft(blankTemplate(),'','custom');
+  initAutosave();
+  if(location.pathname==='/rehab-clinical-admin'||location.pathname==='/rehab-forms-board')switchTab('admin-tasks');
 })();
 </script>
 <script id="rc-admin-script">
@@ -6434,10 +6917,10 @@ function esc(s){return String(s==null?'':s).replace(/[&<>"]/g,c=>({'&':'&amp;','
 async function api(path, params, body){
   const opt = body ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)} : {};
   const q = params ? '?'+new URLSearchParams(params).toString() : '';
-  const resp = await fetch(B+path+q, opt); const j = await resp.json();
+  const resp = await rehabFetchWithTimeout(B+path+q, opt); const j = await resp.json();
   if(j.code!==20000) throw new Error(j.res||'请求失败'); return j.data;
 }
-function op(){const el=$('adm-operator')||$('operator');return (el&&el.value.trim())||'刘春敏';}
+function op(){const el=$('adm-operator')||$('operator');return (el&&el.value.trim())||loginOperator();}
 
 // 统一分页列表渲染：抽取行渲染回调，复用 RehabPager 实例（网页15/手机10）。
 const _admPagers={};
@@ -6674,7 +7157,7 @@ async function rehabApi(path,params,body){
   const opt={cache:'no-store'};
   if(body){body.confirm=true;body.operator=sysOp();opt.method='POST';opt.headers={'Content-Type':'application/json'};opt.body=JSON.stringify(body);}
   else if(params){const q=new URLSearchParams(params).toString();if(q)url+='?'+q;}
-  const resp=await fetch(url,opt);
+  const resp=await rehabFetchWithTimeout(url,opt);
   if(resp.status===404)throw new Error('接口不存在，请确认 GYL_FEATURE_REHAB=true 且已重启 gylapi');
   if(!resp.ok)throw new Error('HTTP '+resp.status);
   const out=await resp.json();
@@ -6707,7 +7190,7 @@ function sysRenderStaff(){
     '<td><button class="ghost" data-sys-edit="'+p.staff_id+'">改</button> <button class="ghost danger" data-sys-del="'+p.staff_id+'">删</button></td></tr>';
   const body=$('sysStaffTable').tBodies[0];
   if(window.RehabPager){
-    if(window._sysStaffPager)window._sysStaffPager.setRows(list);
+    if(window._sysStaffPager&&window._sysStaffPager.isAlive&&window._sysStaffPager.isAlive())window._sysStaffPager.setRows(list);
     else window._sysStaffPager=window.RehabPager.create({mount:body,pager:'sysStaffPager',rows:list,render:render,
       empty:'<tr><td colspan="9" class="empty">无匹配人员档案</td></tr>'});
   }else body.innerHTML=list.length?list.map(render).join(''):'<tr><td colspan="9" class="empty">无匹配人员档案</td></tr>';
@@ -6796,7 +7279,7 @@ function sysLoadLogs(){
         '</td><td>'+esc(sysLogTarget(r.target_key))+'</td><td style="text-align:left">'+esc(r.summary||'')+'</td><td>'+sysLogDetail(r)+'</td></tr>';
     };
     if(window.RehabPager){
-      if(window._sysLogPager)window._sysLogPager.setRows(rows);
+      if(window._sysLogPager&&window._sysLogPager.isAlive&&window._sysLogPager.isAlive())window._sysLogPager.setRows(rows);
       else window._sysLogPager=window.RehabPager.create({mount:$('sysLogTable').tBodies[0],pager:'sysLogPager',rows:rows,render:render,
         empty:'<tr><td colspan="6" class="empty">无匹配的修改记录</td></tr>'});
     }else $('sysLogTable').tBodies[0].innerHTML=rows.length?rows.map(render).join(''):'<tr><td colspan="6" class="empty">无匹配的修改记录</td></tr>';
@@ -6804,7 +7287,7 @@ function sysLoadLogs(){
 }
 function sysRenderOperator(){
   const sel=$('sysOperator');if(!sel)return;
-  const cur=sel.value||sysOp()||'刘春敏';
+  const cur=sel.value||sysOp()||loginOperator();
   const special=String(cur).toLowerCase()==='admin';
   let list=sys.admins.length?sys.admins.slice():[{admin_name:'刘春敏',is_super:1}];
   if(!list.some(a=>String(a.admin_name).toLowerCase()==='admin'))list.push({admin_name:'admin',his_account:'',is_super:1});
@@ -6825,7 +7308,7 @@ function sysRenderAdmins(){
       '</td><td>'+esc(a.created_at||'')+'</td><td>'+(canDel?'<button class="ghost danger" data-sys-adel="'+esc(a.admin_name)+'">删除</button>':'<span class="hint">—</span>')+'</td></tr>';
   };
   if(window.RehabPager){
-    if(window._sysAdminPager)window._sysAdminPager.setRows(rows);
+    if(window._sysAdminPager&&window._sysAdminPager.isAlive&&window._sysAdminPager.isAlive())window._sysAdminPager.setRows(rows);
     else window._sysAdminPager=window.RehabPager.create({mount:$('sysAdminTable').tBodies[0],pager:'sysAdminPager',rows:rows,render:render,
       empty:'<tr><td colspan="7" class="empty">管理员名单加载失败，请确认已执行 rehab_schema.sql</td></tr>'});
   }else $('sysAdminTable').tBodies[0].innerHTML=rows.length?rows.map(render).join(''):'<tr><td colspan="7" class="empty">无数据</td></tr>';

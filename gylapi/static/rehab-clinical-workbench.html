@@ -168,14 +168,7 @@ tbody tr{transition:background-color .15s}
 
   <!-- 辅助功能（保留，不占主列表） -->
   <div class="card">
-    <div class="title">辅助操作 <span class="hint" style="font-weight:400;margin-left:8px">新增执行记录 / 人工选模板</span></div>
-    <div class="op-bar">
-      <span class="hint">新增执行记录（一次治疗）：病人住院id</span><input id="tx_eVisit" style="width:130px">
-      <span class="hint">医嘱项目id</span><input id="tx_eOrder" style="width:120px">
-      <span class="hint">住院号</span><input id="tx_ePid" style="width:110px">
-      <span class="hint">日期</span><input type="date" id="tx_eDate">
-      <button id="tx_btnAddExec">新增</button>
-    </div>
+    <div class="title">辅助操作 <span class="hint" style="font-weight:400;margin-left:8px">人工选模板</span></div>
     <div class="title" style="border-left-color:var(--accent);font-size:13px;margin-top:4px">未确定评定单 · 人工自由选模板（全部已发布模板）</div>
     <div id="as_pickList"></div>
     <div id="as_pickPager" class="rp-pager"></div>
@@ -340,7 +333,7 @@ function renderFiltered(){
   }
 }
 
-/* ---------------- 操作：完成评定 / 发起调换 / 新增执行记录 ---------------- */
+/* ---------------- 操作：完成评定 / 发起调换 ---------------- */
 async function doneAs(id,btn){
   if(!await uiConfirm('确认将该评定待办标记为已完成？'))return;
   if(btn)busy(btn,true);
@@ -350,15 +343,6 @@ async function swapTx(id,date,btn){const to=await uiPrompt('接收人 staff_id�
   if(btn)busy(btn,true);
   try{await api('/swap/request',{},{assign_ids:[id],assign_date:date,to_staff:to,confirm:'true',operator:_staffName||'治疗师'});uiAlert('已发起调换');loadAll();}
   catch(e){uiAlert(e.message);if(btn)busy(btn,false);}}
-async function addExecTx(){
-  const body={visit_no:$('tx_eVisit').value.trim(),his_order_id:$('tx_eOrder').value.trim(),patient_id:$('tx_ePid').value.trim(),
-    treat_date:$('tx_eDate').value,confirm:'true',operator:_staffName||'治疗师'};
-  if(!body.visit_no||!body.treat_date){uiAlert('病人住院id与日期必填');return;}
-  busy($('tx_btnAddExec'),true);
-  try{await api('/execution/add',{},body);uiAlert('已新增执行记录');loadAll();}
-  catch(e){uiAlert(e.message);}
-  finally{busy($('tx_btnAddExec'),false);}
-}
 
 /* ---------------- 辅助：未确定评定单 · 从全部已发布模板自由选定 ---------------- */
 let _pickPager=null,_publishedTpls=[];
@@ -438,7 +422,6 @@ $('wbReload').onclick=loadAll;
 $('fKind').onchange=renderFiltered;
 $('fStatus').onchange=renderFiltered;
 $('fKey').oninput=renderFiltered;
-$('tx_btnAddExec').onclick=addExecTx;
 $('wbStaff').addEventListener('change',e=>{_staffId=Number(e.target.value)||0;_staffName=e.target.selectedOptions[0]?e.target.selectedOptions[0].text.split('（')[0]:'';loadAll();});
 function gotoDate(d){$('wbDate').value=d;applyHero();loadAll();}
 $('wbDate').addEventListener('change',()=>{applyHero();loadAll();});

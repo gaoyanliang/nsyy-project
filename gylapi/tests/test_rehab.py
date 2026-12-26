@@ -442,7 +442,7 @@ def test_api_import_and_confirm_gate(monkeypatch) -> None:
     no_confirm = client.post("/rehab/staff/import", json={"staff": staff})
     assert no_confirm.json()["code"] == 50000
 
-    confirmed = client.post("/rehab/staff/import", json={"staff": staff, "confirm": "true"})
+    confirmed = client.post("/rehab/staff/import", json={"staff": staff, "confirm": "true", "operator": "刘春敏"})
     assert confirmed.json() == {"code": 20000, "data": {"imported": 1}}
 
 
@@ -455,6 +455,7 @@ def test_edit_cell_requires_confirm(monkeypatch) -> None:
     payload = {
         "cal_date": "2026-12-14", "slot": "AM", "staff_id": 1,
         "dept_code": D1, "role": "therapist", "slot_type": "duty",
+        "operator": "刘春敏",
     }
     assert client.post("/rehab/schedule/cell", json=payload).json()["code"] == 50000
     payload["confirm"] = "true"
@@ -494,6 +495,7 @@ def test_delete_cell_requires_confirm(monkeypatch) -> None:
     body = client.post("/rehab/schedule/cell", json={
         "action": "delete", "cal_date": "2026-12-14", "slot": "AM",
         "staff_id": 1, "dept_code": D1, "role": "therapist",
+        "operator": "刘春敏",
     }).json()
     assert body["code"] == 50000
     assert "confirm" in body["res"]
@@ -509,6 +511,7 @@ def test_delete_comp_leave_cell_refunds_credit(monkeypatch) -> None:
     body = client.post("/rehab/schedule/cell", json={
         "action": "delete", "confirm": "true", "cal_date": "2026-12-14",
         "slot": "AM", "staff_id": 1, "dept_code": D1, "role": "therapist",
+        "operator": "刘春敏",
     }).json()
     assert body["code"] == 20000, body
     assert body["data"]["action"] == "delete"
@@ -533,6 +536,7 @@ def test_delete_duty_cell_resettles_credit(monkeypatch) -> None:
     body = client.post("/rehab/schedule/cell", json={
         "action": "delete", "confirm": "true", "cal_date": "2026-12-14",
         "slot": "PM", "staff_id": 1, "dept_code": D1, "role": "therapist",
+        "operator": "刘春敏",
     }).json()
     assert body["code"] == 20000, body
     assert body["data"]["refunded"] == 0
@@ -637,6 +641,27 @@ def test_non_admin_cannot_edit_schedule(monkeypatch) -> None:
     assert body["code"] == 50000
     assert "不是康复排班管理员" in body["res"]
     assert not [c for c in calls if "INSERT INTO rehab_schedule" in c[0]]
+
+
+def test_me_permissions_reports_admin_and_super(monkeypatch) -> None:
+    """当前登录人权限接口：管理员/超级管理员/非管理员三种返回。"""
+    calls: list[tuple[str, object]] = []
+    client = _delete_cell_client(monkeypatch, calls, {}, admin_row={
+        "admin_id": 1, "admin_name": "刘春敏", "is_super": 1,
+    })
+    body = client.get("/rehab/me/permissions", params={"operator": "刘春敏"}).json()
+    assert body["code"] == 20000, body
+    assert body["data"]["is_admin"] is True and body["data"]["is_super"] is True
+
+    client2 = _delete_cell_client(monkeypatch, calls, {}, admin_row={
+        "admin_id": 2, "admin_name": "张三", "is_super": 0,
+    })
+    body2 = client2.get("/rehab/me/permissions", params={"operator": "张三"}).json()
+    assert body2["data"]["is_admin"] is True and body2["data"]["is_super"] is False
+
+    client3 = _delete_cell_client(monkeypatch, calls, {}, admin_row={})
+    body3 = client3.get("/rehab/me/permissions", params={"operator": "外部人员"}).json()
+    assert body3["data"]["is_admin"] is False and body3["data"]["is_super"] is False
 
 
 def test_seed_admins_cannot_be_deleted() -> None:
@@ -1021,3 +1046,87 @@ def test_list_patients_item_code_filter():
     assert "ro.item_code=%s" in sql
     assert "rehab_order_void" in sql
     assert "I1" in seen["count_params"]
+
+
+def test_week_board_merges_dual_role_person_into_one_row() -> None:
+    """兼岗同人（两条档案）在周排班合并为一行：roles 列多个身份，过滤任一身份都能命中。"""
+    from gylapi.api.rehab.schedule.store import RehabStore
+
+    staff = [
+        {"staff_id": 32, "staff_name": "于莹", "dept_code": "12496", "role": "therapist"},
+        {"staff_id": 82, "staff_name": "于莹", "dept_code": "12496", "role": "assessor"},
+        {"staff_id": 1, "staff_name": "刘春敏", "dept_code": "12496", "role": "therapist"},
+    ]
+
+    class FakeDB:
+        def query_all(self, sql, params=None):
+            return []
+
+    store = RehabStore(FakeDB())
+    store.list_staff = lambda **kw: [dict(s) for s in staff]
+    store.list_calendar = lambda a, b: []
+    out = store.week_board("2026-12-21", "2026-12-27")
+    rows = out["staff"]
+    assert len(rows) == 2, "同人两条档案应合并为一行"
+    by_id = {int(r["staff_id"]): r for r in rows}
+    assert by_id[32]["roles"] == ["therapist", "assessor"]
+    assert by_id[32]["staff_ids"] == [32, 82]
+    assert by_id[32]["primary_staff_id"] == 32
+    assert 82 not in by_id
+
+    # 按评估师过滤：于莹这行（主档案 staff_id=32）仍命中
+    out_assessor = store.week_board("2026-12-21", "2026-12-27", role="assessor")
+    assert len(out_assessor["staff"]) == 1
+    assert out_assessor["staff"][0]["staff_id"] == 32
+    assert "assessor" in out_assessor["staff"][0]["roles"]
+
+
+def test_week_board_compact_trims_unused_fields() -> None:
+    """compact=True 仅返回周视图所需字段，减少首屏传输量。"""
+    from gylapi.api.rehab.schedule.store import RehabStore
+
+    seen = []
+
+    class FakeDB:
+        def query_all(self, sql, params=None):
+            seen.append((sql, params))
+            return [{
+                "cal_date": "2026-12-21", "slot": "AM", "staff_id": 32,
+                "slot_type": "admin", "source": "generated",
+            }] if "rehab_schedule" in sql else []
+
+    store = RehabStore(FakeDB())
+    store.list_staff = lambda **kw: [{
+        "staff_id": 32, "dept_code": "12496", "dept_name": "康复治疗一部",
+        "staff_name": "于莹", "his_account": "0390", "role": "therapist",
+        "hire_date": "2020-01-01", "leave_date": None, "annual_leave_days": 5,
+        "source": "imported",
+    }]
+    store.list_calendar = lambda a, b: []
+    out = store.week_board("2026-12-21", "2026-12-27", compact=True)
+    assert set(out["rows"][0]) == {"cal_date", "slot", "staff_id", "slot_type", "source"}
+    p = out["staff"][0]
+    assert {"staff_id", "dept_code", "dept_name", "staff_name", "his_account", "role",
+            "primary_staff_id", "roles", "staff_ids"} <= set(p)
+    assert "hire_date" not in p and "annual_leave_days" not in p
+    sql = next(s for s, _ in seen if "rehab_schedule" in s)
+    assert "time_range" not in sql and "credit_key" not in sql
+
+
+def test_list_credits_summary_aggregates_per_staff() -> None:
+    """summary=True 按人聚合调休额度，避免首屏传输全量明细。"""
+    from gylapi.api.rehab.schedule.store import RehabStore
+
+    seen = []
+
+    class FakeDB:
+        def query_all(self, sql, params=None):
+            seen.append((sql, params))
+            return [{"staff_id": 1, "earned_half_days": 12, "remaining_half_days": 2,
+                     "used_half_days": 10, "remaining_rows": 2}]
+
+    rows = RehabStore(FakeDB()).list_credits(staff_id=1, summary=True)
+    assert len(rows) == 1 and rows[0]["remaining_rows"] == 2
+    sql, params = seen[0]
+    assert "GROUP BY c.staff_id" in sql and "rehab_calendar" not in sql
+    assert params == (1, 2000)

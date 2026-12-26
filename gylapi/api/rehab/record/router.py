@@ -16,6 +16,18 @@ from .store import ClinicalError, ClinicalStore
 router = APIRouter(prefix="/rehab/clinical", tags=["rehab-clinical"])
 forms_router = APIRouter(prefix="/rehab/forms", tags=["rehab-forms"])
 
+# 列表接口统一硬上限：前端可指定 1..MAX_LIST_LIMIT，超过按上限截断，
+# 防止传 limit=999999 拖垮查询/响应。
+MAX_LIST_LIMIT = 1000
+
+
+def _limit(data: dict[str, Any], default: int, maximum: int = MAX_LIST_LIMIT) -> int:
+    try:
+        value = int(data.get("limit") or default)
+    except (TypeError, ValueError):
+        value = default
+    return max(1, min(value, maximum))
+
 # ---- 住院 / 医嘱 / 计划（Phase 1）----
 @router.get("/visits")
 def list_visits(request: Request) -> Any:
@@ -25,7 +37,7 @@ def list_visits(request: Request) -> Any:
             patient_id=data.get("patient_id") or None,
             visit_no=data.get("visit_no") or None,
             keyword=data.get("keyword") or None,
-            limit=int(data.get("limit") or 200),
+            limit=_limit(data, 200),
         )
         return _ok({"rows": rows, "total": len(rows)})
     except Exception as exc:  # noqa: BLE001
@@ -41,7 +53,7 @@ def list_orders(request: Request) -> Any:
             patient_id=data.get("patient_id") or None,
             order_type=data.get("order_type") or None,
             status=data.get("status") or None,
-            limit=int(data.get("limit") or 500),
+            limit=_limit(data, 500),
         )
         return _ok({"rows": rows, "total": len(rows)})
     except Exception as exc:  # noqa: BLE001
@@ -50,15 +62,16 @@ def list_orders(request: Request) -> Any:
 
 @router.post("/orders/sync")
 def sync(request: Request) -> Any:
-    """手动/运维触发医嘱同步（rows 为归一化前的原始行数组）。"""
+    """手动同步 HIS 医嘱：与定时任务走同一抓取链路（只读 HIS PG，不接受前端传行）。"""
     try:
         data = _params(request)
         if not _confirmed(data):
             raise ClinicalError("医嘱同步需 confirm=true")
-        rows = data.get("rows") or []
-        if not isinstance(rows, list) or not rows:
-            raise ClinicalError("rows 必须是非空数组")
-        stats = svc.sync_orders(ClinicalStore(db), rows, operator=_operator(data))
+        if data.get("rows"):
+            raise ClinicalError("医嘱同步只能从 HIS 抓取，不接受手动 rows")
+        from .sync_job import sync_from_his
+
+        stats = sync_from_his(operator=_operator(data))
         return _ok(stats)
     except Exception as exc:  # noqa: BLE001
         return _handle(exc)
@@ -72,9 +85,62 @@ def list_plans(request: Request) -> Any:
             visit_no=data.get("visit_no") or None,
             patient_id=data.get("patient_id") or None,
             status=data.get("status") or None,
-            limit=int(data.get("limit") or 500),
+            limit=_limit(data, 500),
         )
         return _ok({"rows": rows, "total": len(rows)})
+    except Exception as exc:  # noqa: BLE001
+        return _handle(exc)
+
+
+@router.get("/plans/unassigned")
+def list_unassigned_plans(request: Request) -> Any:
+    """待分配计划：active 且尚未被任何分配引用的治疗计划（主数据页手动分配用）。"""
+    try:
+        data = _params(request)
+        rows = ClinicalStore(db).list_unassigned_plans(limit=_limit(data, 500))
+        return _ok({"rows": rows, "total": len(rows)})
+    except Exception as exc:  # noqa: BLE001
+        return _handle(exc)
+
+
+@router.post("/plan/assign")
+def assign_plan(request: Request) -> Any:
+    """把待分配（active）计划手动分配给治疗师/评估师。"""
+    try:
+        data = _params(request)
+        if not _confirmed(data):
+            raise ClinicalError("分配计划需 confirm=true")
+        if not data.get("plan_id") or not data.get("staff_id"):
+            raise ClinicalError("plan_id / staff_id 不能为空")
+        with_assess = str(data.get("with_assessment", "")).strip().lower() in ("1", "true", "yes", "on")
+        result = svc.assign_plan(
+            ClinicalStore(db),
+            plan_id=int(data["plan_id"]),
+            staff_id=int(data["staff_id"]),
+            role=str(data.get("role") or ""),
+            assign_date=str(data.get("assign_date") or ""),
+            slot=str(data.get("slot") or "AM"),
+            operator=_operator(data),
+            with_assessment=with_assess,
+        )
+        return _ok(result)
+    except Exception as exc:  # noqa: BLE001
+        return _handle(exc)
+
+
+@router.post("/plan/next-treat")
+def set_plan_next_treat(request: Request) -> Any:
+    """设置/修改治疗计划的下次治疗时间（与患者约定的时间，每次治疗后可改）。"""
+    try:
+        data = _params(request)
+        if not _confirmed(data):
+            raise ClinicalError("设置下次治疗时间需 confirm=true")
+        if not data.get("plan_id"):
+            raise ClinicalError("plan_id 不能为空")
+        row = ClinicalStore(db).set_plan_next_treat(
+            int(data["plan_id"]), data.get("next_treat_at"), operator=_operator(data),
+        )
+        return _ok(row)
     except Exception as exc:  # noqa: BLE001
         return _handle(exc)
 
@@ -93,72 +159,8 @@ def finish_plan(request: Request) -> Any:
         return _handle(exc)
 
 
-@router.get("/treatment/logs")
-def treatment_logs(request: Request) -> Any:
-    try:
-        data = _params(request)
-        rows = ClinicalStore(db).list_treatment_logs(
-            visit_no=data.get("visit_no") or None,
-            plan_order_id=data.get("his_order_id") or None,
-            limit=int(data.get("limit") or 500),
-        )
-        return _ok({"rows": rows, "total": len(rows)})
-    except Exception as exc:  # noqa: BLE001
-        return _handle(exc)
-
-
-@router.post("/execution/add")
-def add_execution(request: Request) -> Any:
-    """新增治疗记录（手动），同步累计 done_sessions/done_days。"""
-    try:
-        data = _params(request)
-        if not _confirmed(data):
-            raise ClinicalError("新增执行记录需 confirm=true")
-        if not data.get("visit_no") or not data.get("treat_date"):
-            raise ClinicalError("visit_no / treat_date 不能为空")
-        result = ClinicalStore(db).add_treatment_log(
-            data, operator=_operator(data), source="manual"
-        )
-        return _ok(result)
-    except Exception as exc:  # noqa: BLE001
-        return _handle(exc)
-
-
-@router.post("/execution/import")
-def import_execution(request: Request) -> Any:
-    """导入历史收费流水（一条=一次治疗），幂等。"""
-    try:
-        data = _params(request)
-        if not _confirmed(data):
-            raise ClinicalError("导入执行记录需 confirm=true")
-        rows = data.get("rows") or []
-        if not isinstance(rows, list) or not rows:
-            raise ClinicalError("rows 必须是非空数组")
-        store = ClinicalStore(db)
-        operator = _operator(data)
-        imported = duplicated = 0
-        for row in rows:
-            # 历史流水: 病人住院id / 医嘱项目id / 发生日期 / 收费项目 / 计费人 / 计费日期
-            item = {
-                "visit_no": row.get("病人住院id") or row.get("visit_no") or "",
-                "his_order_id": row.get("医嘱项目id") or row.get("his_order_id") or "",
-                "patient_id": row.get("住院号") or row.get("patient_id") or "",
-                "treat_date": row.get("发生日期") or row.get("treat_date"),
-                "charge_item": row.get("收费项目名称") or row.get("charge_item") or "",
-                "biller": row.get("计费人") or row.get("biller") or "",
-                "charge_date": row.get("计费日期") or row.get("charge_date"),
-            }
-            if not item["visit_no"] or not item["treat_date"]:
-                continue
-            result = store.add_treatment_log(item, operator=operator, source="history_import")
-            if result.get("duplicated"):
-                duplicated += 1
-            else:
-                imported += 1
-        return _ok({"imported": imported, "duplicated": duplicated})
-    except Exception as exc:  # noqa: BLE001
-        return _handle(exc)
-
+# 治疗执行明细接口（/treatment/logs、/execution/add、/execution/import）已下线：
+# 运行期治疗事实只来自治疗记录单（rehab_form_record, kind=log），不再保存执行明细表。
 
 # ---- 评定单（Phase 2）----
 @router.get("/assessments")
@@ -169,7 +171,7 @@ def list_assessments(request: Request) -> Any:
             visit_no=data.get("visit_no") or None,
             patient_id=data.get("patient_id") or None,
             need_review=int(data["need_review"]) if data.get("need_review") not in (None, "") else None,
-            limit=int(data.get("limit") or 500),
+            limit=_limit(data, 500),
         )
         return _ok({"rows": rows, "total": len(rows)})
     except Exception as exc:  # noqa: BLE001
@@ -224,39 +226,74 @@ def list_signs(request: Request) -> Any:
         return _handle(exc)
 
 
+def _signer(data: dict[str, Any]) -> tuple[str, str]:
+    """取当前登录人签名身份（来自 OA sessionStorage 注入的 user_id / user_name）。"""
+    user_id = str(data.get("user_id") or "").strip()
+    user_name = str(data.get("user_name") or "").strip()
+    if not user_id or not user_name:
+        raise ClinicalError("缺少签名人身份（user_id / user_name）")
+    return user_id, user_name
+
+
 @router.post("/sign/doctor")
 def sign_doctor(request: Request) -> Any:
+    """医生电子签名：云签推送 + 时间戳 + 落痕 +（可选）回填文书签名字段。
+
+    相比旧版（仅落 sign_log、缺 type/bizSn/时间戳、签名发不出去），此处走完整链路。
+    签名人取 OA 登录态注入的 user_id / user_name。
+    """
     try:
         data = _params(request)
         if not _confirmed(data):
             raise ClinicalError("医生签名需 confirm=true")
-        if not data.get("user_id") or not data.get("user_name") or not data.get("biz_id"):
-            raise ClinicalError("user_id / user_name / biz_id 不能为空")
-        result = svc.doctor_sign(
-            ClinicalStore(db),
-            user_id=str(data["user_id"]), user_name=str(data["user_name"]),
+        if not data.get("biz_id"):
+            raise ClinicalError("biz_id 不能为空")
+        user_id, user_name = _signer(data)
+
+        from .doctor_sign import doctor_sign as _doctor_sign
+
+        _bf = data.get("backfill", True)
+        backfill = _bf if isinstance(_bf, bool) else str(_bf).strip().lower() in _TRUE
+        result = _doctor_sign(
+            user_id=user_id, user_name=user_name,
             biz_type=str(data.get("biz_type") or "assessment"),
-            biz_id=str(data["biz_id"]), msg=str(data.get("msg") or data["biz_id"]),
-            operator=_operator(data),
+            biz_id=str(data["biz_id"]),
+            msg=str(data.get("msg") or ""),
+            operator=user_name,
+            patient_name=str(data.get("patient_name") or ""),
+            visit_no=str(data.get("visit_no") or ""),
+            dept_name=str(data.get("dept_name") or ""),
+            record_id=str(data.get("record_id") or ""),
+            sign_field=str(data.get("sign_field") or ""),
+            backfill=backfill,
         )
         return _ok(result)
     except Exception as exc:  # noqa: BLE001
         return _handle(exc)
 
 
-@router.post("/sign/patient")
-def sign_patient(request: Request) -> Any:
+@router.post("/sign/revoke")
+def revoke_sign(request: Request) -> Any:
+    """撤销本人医生签名：sign_log 只打标保留原文，文书签名字段清空并退回 submitted。
+
+    归属以云签账号 user_id 校验，非本人签名直接拒绝；重复撤销同样拒绝。
+    """
     try:
         data = _params(request)
         if not _confirmed(data):
-            raise ClinicalError("患者签名需 confirm=true")
-        if not data.get("patient_name") or not data.get("biz_id"):
-            raise ClinicalError("patient_name / biz_id 不能为空")
-        result = svc.patient_sign(
-            ClinicalStore(db),
-            patient_name=str(data["patient_name"]),
+            raise ClinicalError("撤销签名需 confirm=true")
+        if not data.get("biz_id"):
+            raise ClinicalError("biz_id 不能为空")
+        user_id, user_name = _signer(data)
+
+        from .doctor_sign import revoke_doctor_sign as _revoke
+
+        result = _revoke(
+            user_id=user_id, user_name=user_name,
             biz_type=str(data.get("biz_type") or "assessment"),
-            biz_id=str(data["biz_id"]), operator=_operator(data),
+            biz_id=str(data["biz_id"]), operator=user_name,
+            record_id=str(data.get("record_id") or ""),
+            sign_field=str(data.get("sign_field") or ""),
         )
         return _ok(result)
     except Exception as exc:  # noqa: BLE001
@@ -273,7 +310,7 @@ def list_voids(request: Request) -> Any:
         _cs.ensure_void_schema()
         rows = _cs.list_voids(
             patient_id=data.get("patient_id") or None,
-            limit=int(data.get("limit") or 200),
+            limit=_limit(data, 200),
         )
         return _ok({"rows": rows, "total": len(rows)})
     except Exception as exc:  # noqa: BLE001
@@ -377,7 +414,7 @@ def list_history(request: Request) -> Any:
 
 @forms_router.get("/patients")
 def list_patients(request: Request) -> Any:
-    """历史患者分页列表：合并文书会话与就诊表去重，支持姓名/编号模糊搜索与入院日期区间过滤。"""
+    """历史患者分页列表：合并文书会话与就诊表去重，支持姓名/编号模糊搜索、入院日期区间过滤与治疗状态筛选（active/stopped/none）。"""
     try:
         data = _params(request)
         page = int(data["page"]) if data.get("page") else 1
@@ -386,12 +423,14 @@ def list_patients(request: Request) -> Any:
         admit_from = str(data.get("admit_from") or "").strip()
         admit_to = str(data.get("admit_to") or "").strip()
         item_code = str(data.get("item_code") or "").strip()
-        # 项目过滤依赖作废登记表，确保首次使用时已自举建表。
-        if item_code:
+        order_status = str(data.get("order_status") or "").strip()
+        # 项目过滤/治疗状态过滤依赖作废登记表，确保首次使用时已自举建表。
+        if item_code or order_status:
             ClinicalStore(db).ensure_void_schema()
         return _ok(FormStore(db).list_patients(
             page=page, page_size=page_size, keyword=keyword,
             admit_from=admit_from, admit_to=admit_to, item_code=item_code,
+            order_status=order_status,
         ))
     except Exception as exc:  # noqa: BLE001
         return _handle_exception(exc)
@@ -399,10 +438,11 @@ def list_patients(request: Request) -> Any:
 
 @forms_router.get("/patient-history")
 def patient_history(request: Request) -> Any:
-    """历史患者一站式查询：就诊史 / 医嘱 / 治疗计划 / 治疗执行明细 / 历史文书单据。
+    """历史患者一站式查询：就诊史 / 医嘱 / 治疗计划 / 治疗记录单 / 历史文书单据。
 
-    patient_id 必填。records 带 kind（assessment 评定单 / log 记录单），
-    treatments 为 rehab_treatment_log 治疗执行明细。全部参数化查询，无数据返回空列表。
+    patient_id 必填。records 带 kind（assessment 评定单 / log 记录单）；
+    治疗事实只来自治疗记录单（records 中 kind=log 的已提交/已签名单据），
+    不再返回已停用的执行明细表。全部参数化查询，无数据返回空列表。
     """
     try:
         data = _params(request)
@@ -414,15 +454,24 @@ def patient_history(request: Request) -> Any:
         visits = cs.list_visits(patient_id=pid, limit=200)
         orders = cs.list_orders(patient_id=pid, limit=500)
         plans = cs.list_plans(patient_id=pid, limit=500)
-        treatments = cs.list_treatment_logs(patient_id=pid, limit=500)
         records = fs.list_patient_documents(pid)
+        # 治疗记录单（已提交/已签名，kind=log）：运行期治疗事实唯一来源
+        summary_by_plan = cs.treatment_log_summary_by_plan(patient_id=pid)
+        for p in plans:
+            s = summary_by_plan.get(str(p.get("his_order_id") or ""))
+            p["doc_count"] = int(s["doc_count"]) if s else 0
+            p["session_count"] = int(s["session_count"]) if s else 0
+            p["doc_start_date"] = s["start_date"] if s else ""
+            p["doc_end_date"] = s["end_date"] if s else ""
+            p["doc_records"] = s["records"] if s else []
+        treatment_sheets = cs._attached_log_sheets(patient_id=pid)
         return _ok({
             "patient_id": pid,
             "patient": cs.get_patient_summary(pid),
             "visits": visits,
             "orders": orders,
             "plans": plans,
-            "treatments": treatments,
+            "treatment_sheets": treatment_sheets,
             "records": records,
         })
     except Exception as exc:  # noqa: BLE001
@@ -484,8 +533,11 @@ def update_record(request: Request) -> Any:
         values = data.get("values")
         if not isinstance(values, dict):
             raise FormError("values 必须是对象")
+        if data.get("expected_revision") in (None, ""):
+            raise FormError("expected_revision 不能为空")
         return _ok(FormStore(db).update_record(
-            int(data["record_id"]), values, _operator_form(data)
+            int(data["record_id"]), values, _operator_form(data),
+            expected_revision=int(data["expected_revision"]),
         ))
     except Exception as exc:  # noqa: BLE001
         return _handle_exception(exc)
@@ -525,15 +577,3 @@ def save_preset_pref(request: Request) -> Any:
         return _handle_exception(exc)
 
 
-@forms_router.post("/record/sign")
-def sign_record(request: Request) -> Any:
-    """签名留痕：已提交记录标记为 signed（状态 + 签名人/时间 + 审计）。"""
-    try:
-        data = _params(request)
-        if not _confirmed(data):
-            raise FormError("签名留痕需 confirm=true")
-        if not data.get("record_id"):
-            raise FormError("record_id 不能为空")
-        return _ok(FormStore(db).sign_record(int(data["record_id"]), _operator_form(data)))
-    except Exception as exc:  # noqa: BLE001
-        return _handle_exception(exc)

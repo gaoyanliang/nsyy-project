@@ -91,6 +91,20 @@ SCHEMA_FULL = "full"
 SCHEMA_COMPACT = "compact"
 
 
+class BusinessError(Exception):
+    """业务可预期错误：前端已拿到明确文案反馈，服务端无需 ERROR/WARNING 日志。
+
+    仅作为"可预期失败"的标记，不改变旧契约响应：``respond`` 捕获它时把失败
+    标记为 expected，sanitizer 与 middleware 据此跳过重复日志；真正的系统
+    异常（DB/网络/配置/未知错误）不带此标记，仍按 ERROR 记录原因与位置。
+    允许携带额外 args（如签名包装异常的内层异常），供域 sanitizer 提取业务原因。
+    """
+
+
+# 内部标记响应头：middleware 识别后跳过 http_access_failed，并在对外响应里移除。
+EXPECTED_FAILURE_HEADER = "x-gyl-expected-failure"
+
+
 class LegacyBizError(Exception):
     """业务错误：携带旧契约的失败文案。"""
 
@@ -147,18 +161,26 @@ def fail(
     *,
     schema: str = SCHEMA_FULL,
     format_datetime: bool = True,
+    expected: bool = False,
 ) -> JSONResponse:
     """失败响应：旧契约用 50000 + HTTP 200。
 
     compact schema 不带 data 字段（DR / SCS 的旧契约）；full schema 保留 data=""。
     ``format_datetime`` 仅为签名一致性透传（失败文案一般不含时间字段）。
+    ``expected=True`` 表示业务可预期错误：加内部标记头供 middleware 跳过重复的
+    失败访问日志，该头会被 middleware 从对外响应中移除，不改变旧契约字段。
     """
     content: dict[str, Any]
     if schema == SCHEMA_COMPACT:
         content = {"code": code, "res": message}
     else:
         content = {"code": code, "res": message, "data": ""}
-    return LegacyJSONResponse(status_code=200, content=content, format_datetime=format_datetime)
+    response = LegacyJSONResponse(
+        status_code=200, content=content, format_datetime=format_datetime
+    )
+    if expected:
+        response.headers[EXPECTED_FAILURE_HEADER] = "1"
+    return response
 
 
 # ---------------------------------------------------------------------------
@@ -189,9 +211,11 @@ def respond(
     """统一包装旧契约响应；异常不上报栈，文案可由域定制脱敏。
 
     - ``KeyError`` 视为缺参，固定回 ``Missing parameter: <key>``（旧契约文案）；
-      若传入 logger，则以 ``log_event key=<key>`` 记录服务端日志。
-    - 其他异常交给 ``sanitizer`` 生成前端文案；未传时退化为 ``str(exc)``。
-      完整异常与脱敏细节由 sanitizer 负责记录，本函数不重复写日志。
+      前端已能据此反馈，服务端只记 DEBUG 级，不污染 ERROR/WARNING。
+    - ``BusinessError`` 是业务可预期错误（校验失败/限流/业务码），文案交前端；
+      不打 ERROR、跳过失败访问日志（响应带 expected 标记）。
+    - 其他异常（系统/未知错误）交给 ``sanitizer`` 生成前端文案；未传时退化为
+      ``str(exc)``。完整异常与脱敏细节由 sanitizer 负责记录，本函数不重复写日志。
     - ``format_datetime`` 透传给响应构造，控制时间字段序列化格式。
     """
     try:
@@ -202,8 +226,17 @@ def respond(
     except KeyError as exc:
         key = exc.args[0] if exc.args else "?"
         if logger is not None:
-            logger.error("%s key=%s", log_event, key)
-        return fail(f"Missing parameter: {key}", schema=schema, format_datetime=format_datetime)
+            logger.debug("%s key=%s", log_event, key)
+        return fail(
+            f"Missing parameter: {key}",
+            schema=schema,
+            format_datetime=format_datetime,
+            expected=True,
+        )
+    except BusinessError as exc:
+        # 业务可预期错误：文案交前端，sanitizer 不会打 ERROR；响应带 expected 标记。
+        message = sanitizer(exc) if sanitizer is not None else str(exc)
+        return fail(message, schema=schema, format_datetime=format_datetime, expected=True)
     except Exception as exc:  # noqa: BLE001 - 旧契约失败回文案，但必须脱敏
         message = sanitizer(exc) if sanitizer is not None else str(exc)
         return fail(message, schema=schema, format_datetime=format_datetime)

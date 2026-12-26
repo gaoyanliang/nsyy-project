@@ -34,7 +34,6 @@ FIELD_DATETIME_SEC = "datetime_sec"  # 年-月-日 时:分:秒（带秒）
 FIELD_RADIO = "radio"
 FIELD_CHECKBOX = "checkbox"
 FIELD_SELECT = "select"
-FIELD_SIGNATURE = "signature"
 FIELD_IMAGE = "image"
 # 固定图文：图片随模板保存（所有患者共用），设计态排版尺寸/位置/四向说明文字；
 # 与 FIELD_IMAGE（填单时上传、按字段存值）是两种模型，互不替代。
@@ -49,7 +48,7 @@ FIELD_RADIO_RESULT = "radio_result"
 FIELD_TYPES = frozenset({
     FIELD_TEXT, FIELD_TEXTAREA, FIELD_NUMBER, FIELD_DATE, FIELD_DATETIME,
     FIELD_TIME, FIELD_DATETIME_SEC,
-    FIELD_RADIO, FIELD_CHECKBOX, FIELD_SELECT, FIELD_SIGNATURE, FIELD_IMAGE, FIELD_FIGURE, FIELD_SCORE,
+    FIELD_RADIO, FIELD_CHECKBOX, FIELD_SELECT, FIELD_IMAGE, FIELD_FIGURE, FIELD_SCORE,
     FIELD_CHECK_OTHER, FIELD_COMPUTED, FIELD_COMPUTED_GRADE, FIELD_RADIO_RESULT,
 })
 # 有选项的字段类型（新增 radio_result 需保留其 options）
@@ -60,6 +59,8 @@ STATUS_PUBLISHED = "published"
 STATUS_DEPRECATED = "deprecated"
 TEMPLATE_STATUSES = frozenset({STATUS_DRAFT, STATUS_PUBLISHED, STATUS_DEPRECATED})
 
+# 文书记录状态：保存即 submitted（可签名），CA 签名为 signed（正式生效）。
+# draft 仅用于兼容存量历史数据，新记录不再产生；迁移脚本已随 schema 并入主脚本。
 RECORD_DRAFT = "draft"
 RECORD_SUBMITTED = "submitted"
 RECORD_SIGNED = "signed"
@@ -83,19 +84,91 @@ LOG_TARGET_RECORD = "form_record"
 LOG_TARGET_SESSION = "form_session"
 LOG_TARGET_PRESET = "form_preset"
 
-_SLUG_STRIP = re.compile(r"[^0-9a-zA-Z\u4e00-\u9fff]+")
 _CHECKBOX = re.compile(r"[☐□☑]")
 _BLANK = re.compile(r"_{2,}")
+ROLE_DOCTOR_SIGN = "doctor_sign"
+_ROLES = frozenset({ROLE_DOCTOR_SIGN})
+_REF_FIELDS = ("computed", "show_if", "bind", "source_key")
 
 
 class FormSchemaError(ValueError):
     """模板结构不合法。"""
 
 
-def field_key(prefix: str, label: str, index: int) -> str:
-    """按「块前缀 + 标签 + 序号」生成稳定 key；标签变化也不影响已有 key。"""
-    slug = _SLUG_STRIP.sub("_", str(label or "").strip()).strip("_")[:24] or "field"
-    return f"{str(prefix or 'sheet').strip()}.{slug}.{index}"
+def field_key(template_id: int, index: int) -> str:
+    """按「模板 ID + 模板内顺序号」生成短且稳定的字段 key。
+
+    与 sheet_code、行列坐标、中文标签完全解耦：改标签、插入行列、复制模板都不会改变已有 key。
+    动态行统一用 `{part.key}#{rowIndex}`（含 #0），不存在「无后缀=第 1 行」特例。
+    """
+    return f"t{int(template_id)}.f{int(index)}"
+
+
+def _replace_key_refs(text: str, mapping: dict[str, str], pattern: re.Pattern[str]) -> str:
+    """一次性替换公式/条件里的旧字段 key，避免串行替换把新 key 再次改写。"""
+    if not text or not mapping:
+        return text
+    return pattern.sub(lambda m: mapping.get(m.group(0), m.group(0)), text)
+
+
+def normalize_keys(template: dict[str, Any], template_id: int) -> dict[str, Any]:
+    """规范化模板字段 key 为 t{template_id}.f{序号}，并同步改写所有公式/条件引用。
+
+    - 已符合规范的 key 原位保留（编辑已有模板时字段身份稳定）；
+    - 其余 key（导入临时 key、复制源模板 key、新增字段）按确定性遍历顺序重新编号；
+    - 纯函数：返回深拷贝，不修改入参。
+    """
+    out = copy.deepcopy(template)
+    tid = int(template_id)
+    own = re.compile(rf"^t{tid}\.f(\d+)$")
+    mapping: dict[str, str] = {}
+    # next_field_seq 是下一个可用序号；删除字段只保留墓碑，不复用历史序号。
+    max_seq = max(0, int(out.get("next_field_seq") or 1) - 1)
+    for part in iter_fields(out):
+        old = str(part.get("key") or "").strip()
+        m = own.match(old)
+        if m:
+            max_seq = max(max_seq, int(m.group(1)))
+            continue
+        max_seq += 1
+        new = field_key(tid, max_seq)
+        if old:
+            mapping[old] = new
+        part["key"] = new
+    out["next_field_seq"] = max_seq + 1
+    if not mapping:
+        return out
+    changed = {k: v for k, v in mapping.items() if k != v}
+    if not changed:
+        return out
+    # 长 key 优先，且要求完整 token 边界，避免 t1.f1 误匹配 t1.f10
+    ref_re = re.compile(
+        r"(?<![A-Za-z0-9_.-])(" + "|".join(re.escape(k) for k in sorted(changed, key=len, reverse=True)) + r")(?![A-Za-z0-9_.-])"
+    )
+    for part in iter_fields(out):
+        for name in _REF_FIELDS:
+            val = part.get(name)
+            if isinstance(val, str):
+                part[name] = _replace_key_refs(val, changed, ref_re)
+        gf = part.get("grade_fields")
+        if isinstance(gf, list):
+            part["grade_fields"] = [_replace_key_refs(str(x), changed, ref_re) for x in gf]
+        elif isinstance(gf, str):
+            part["grade_fields"] = _replace_key_refs(gf, changed, ref_re)
+    for name in _REF_FIELDS:
+        if name == "computed" and isinstance(out.get("computed"), dict):
+            out["computed"] = {
+                _replace_key_refs(str(k), changed, ref_re): _replace_key_refs(str(v), changed, ref_re)
+                for k, v in out["computed"].items()
+            }
+        elif name == "show_if" and isinstance(out.get("show_if"), list):
+            out["show_if"] = [_replace_key_refs(str(x), changed, ref_re) for x in out["show_if"]]
+    period_fields = (out.get("sheet") or {}).get("period_fields")
+    if isinstance(period_fields, dict):
+        for stage, old in list(period_fields.items()):
+            if isinstance(old, str):
+                period_fields[stage] = _replace_key_refs(old, changed, ref_re)
+    return out
 
 
 def _as_int(value: Any, default: int, *, minimum: int = 0) -> int:
@@ -123,13 +196,19 @@ def _normalize_parts(raw: Any, *, prefix: str, path: str, keys: set[str]) -> lis
         if ftype not in FIELD_TYPES:
             raise FormSchemaError(f"{path}.parts[{index}] 字段类型不支持：{ftype}")
         label = str(field.get("label", "")).strip()
-        key = str(field.get("key", "")).strip() or field_key(prefix, label or ftype, index)
+        # 未带 key 的字段先给临时唯一 key，落库时由 normalize_keys 统一分配 t{模板ID}.f{序号}
+        key = str(field.get("key", "")).strip() or f"__tmp.{len(keys)}"
         if key in keys:
             raise FormSchemaError(f"{path}.parts[{index}] 字段 key 重复：{key}")
         keys.add(key)
         field["type"] = ftype
         field["key"] = key
         field["label"] = label
+        role = str(field.get("role", "")).strip()
+        if role in _ROLES:
+            field["role"] = role
+        else:
+            field.pop("role", None)
         if ftype in _OPTION_FIELD_TYPES:
             options = field.get("options") or []
             if not isinstance(options, (list, tuple)):
@@ -378,7 +457,7 @@ def validate_template(raw: Any) -> dict[str, Any]:
     show_if = data.get("show_if") or []
     if not isinstance(computed, dict) or not isinstance(show_if, list):
         raise FormSchemaError("computed/show_if 格式错误")
-    return {
+    result = {
         "schema_version": SCHEMA_VERSION,
         "sheet": {
             "code": str(sheet["code"]).strip(),
@@ -405,7 +484,11 @@ def validate_template(raw: Any) -> dict[str, Any]:
         "blocks": out_blocks,
         "computed": {str(k): str(v) for k, v in computed.items()},
         "show_if": [str(rule) for rule in show_if],
+        "next_field_seq": _as_int(data.get("next_field_seq"), 0, minimum=0),
     }
+    _reconcile_period_fields(result)
+    validate_key_refs(result)
+    return result
 
 
 def iter_fields(template: dict[str, Any]):
@@ -426,3 +509,123 @@ def iter_fields(template: dict[str, Any]):
 
 def field_count(template: dict[str, Any]) -> int:
     return sum(1 for _ in iter_fields(template))
+
+
+def doctor_sign_fields(template: dict[str, Any]) -> set[str]:
+    """返回模板中显式标记为医生云签位的字段 key（与标签文字无关）。"""
+    return {str(p.get("key") or "") for p in iter_fields(template) if p.get("role") == ROLE_DOCTOR_SIGN}
+
+
+def protect_sign_values(template: dict[str, Any] | None, values: dict[str, Any],
+                        existing: dict[str, Any] | None = None) -> dict[str, Any]:
+    """签名位由服务端独占：忽略客户端提交，并保留数据库中已有签名值。
+
+    动态行签名位统一为 ``base#N``；同时保护 ``_time`` / ``_name`` 两个留痕字段。
+    该函数为纯函数，供普通保存/编辑入口使用；云签回填走内部受信通道。
+    """
+    bases = doctor_sign_fields(template or {})
+    if not bases:
+        return dict(values)
+    prior = existing if isinstance(existing, dict) else {}
+
+    def owned(key: str) -> bool:
+        for base in bases:
+            candidates = {base, base + "_time", base + "_name"}
+            if key.startswith(base + "#"):
+                suffix = key[len(base) + 1:]
+                row_key, sep, meta = suffix.partition("_")
+                if sep and meta in ("time", "name") and row_key.isdigit():
+                    candidates.add(key)
+                elif suffix.isdigit():
+                    candidates.add(key)
+            if key in candidates:
+                return True
+        return False
+
+    out = {key: value for key, value in values.items() if not owned(str(key))}
+    out.update({key: value for key, value in prior.items() if owned(str(key))})
+    return out
+
+
+def _period_fields_by_label(template: dict[str, Any]) -> dict[str, str]:
+    """按「评定时间」三勾选框的中文标签定位期别字段 key（初始/中期/末期）。
+
+    设计器保存时可能给勾选框换了新 key（如 f_checkbox_j_wwfr），而 sheet.period_fields
+    仍指向旧版本模板的字段 key（如 t91.f275），两者对不上会被 validate_key_refs 拒绝。
+    这里按标签重新定位；标签仅作兼容兜底，找不到时返回空，不影响正常键值映射。
+    """
+    labels = (("initial", ("初期评定", "初期")), ("mid", ("中期评定", "中期")), ("final", ("末期评定", "末期")))
+    found: dict[str, str] = {}
+    for part in iter_fields(template):
+        if str(part.get("type") or "") != FIELD_CHECKBOX:
+            continue
+        label = re.sub(r"\s+", "", str(part.get("label") or ""))
+        key = str(part.get("key") or "").strip()
+        if not key:
+            continue
+        for stage, names in labels:
+            if stage not in found and label in names:
+                found[stage] = key
+    return found
+
+
+def _reconcile_period_fields(template: dict[str, Any]) -> None:
+    """period_fields 的旧 key 失效（不在 blocks 里）时，按「评定时间」勾选框标签重新指向。
+
+    只改悬空条目；映射仍然有效时保持不动，避免破坏正常模板。
+    """
+    keys = {str(p.get("key") or "") for p in iter_fields(template)}
+    sheet = template.get("sheet")
+    if not isinstance(sheet, dict):
+        return
+    pf = sheet.get("period_fields")
+    if not isinstance(pf, dict) or not pf:
+        return
+    stale = {stage: key for stage, key in pf.items() if str(key or "").strip() not in keys}
+    if not stale:
+        return
+    by_label = _period_fields_by_label(template)
+    for stage in stale:
+        if stage in by_label:
+            pf[stage] = by_label[stage]
+
+
+def validate_key_refs(template: dict[str, Any]) -> None:
+    """校验所有公式/条件引用的字段 key 都存在；悬空引用直接拒绝写入。"""
+    keys = {str(p.get("key") or "") for p in iter_fields(template)}
+    missing: list[str] = []
+    token_re = re.compile(r"[A-Za-z0-9_\u4e00-\u9fff.-]+")
+
+    def check(text: str) -> None:
+        for token in token_re.findall(str(text or "")):
+            if token in keys:
+                continue
+            # 小数常量（0.5 / 1.25）不是字段引用；其余含点 token 仍按悬空 key 拒绝。
+            if "." in token and not re.fullmatch(r"\d+(?:\.\d+)?", token):
+                missing.append(token)
+
+    for part in iter_fields(template):
+        for name in _REF_FIELDS:
+            val = part.get(name)
+            if isinstance(val, str):
+                check(val)
+        gf = part.get("grade_fields")
+        if isinstance(gf, list):
+            for item in gf:
+                check(str(item))
+        elif isinstance(gf, str):
+            check(gf)
+    if isinstance(template.get("computed"), dict):
+        for k, v in template["computed"].items():
+            check(str(k))
+            check(str(v))
+    for rule in template.get("show_if") or []:
+        check(str(rule))
+    period_fields = (template.get("sheet") or {}).get("period_fields")
+    if isinstance(period_fields, dict):
+        for stage, key in period_fields.items():
+            if str(key or "").strip() not in keys:
+                missing.append(f"{stage}:{key}")
+    # （period_fields 的悬空修复放在 validate_template 调用本函数之前完成，见 _reconcile_period_fields）
+    if missing:
+        raise FormSchemaError("公式/条件引用了不存在的字段 key：" + "、".join(sorted(set(missing))[:8]))

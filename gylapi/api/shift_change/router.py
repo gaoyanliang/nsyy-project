@@ -23,6 +23,7 @@ from ...core.logging import get_logger
 from . import server
 from ..legacy import (
     SCHEMA_COMPACT,
+    BusinessError,
     payload as _payload,  # 公共参数收集：query + JSON body
     redact_long_digits,
     respond as _legacy_respond,
@@ -84,10 +85,16 @@ def _public_error(exc: Exception) -> str:
     - 任意 >=8 位连续数字（住院号/工号/身份证片段）统一打码。
     """
     detail = str(exc)
-    # path 来自 middleware 设置的 contextvar，标出是哪个接口出错；
-    # 非 HTTP 上下文（如 cron 直接调用）取不到时回退 "-"。
-    path = get_current_path() or "-"
-    logger.error("scs_request_failed path=%s exc=%s detail=%s", path, type(exc).__name__, detail)
+    # 业务可预期错误（校验失败/归档状态/限流/云签业务码）文案已回前端，
+    # 服务端不打 ERROR——这类是正常业务反馈，刷 ERROR 只会淹没真故障。
+    # 真系统异常（DB/网络/配置/未知错误）仍完整记录原因 + 类型 + path，
+    # formatter 自动补 location，便于快速定位。
+    if not isinstance(exc, BusinessError):
+        path = get_current_path() or "-"
+        logger.error(
+            "scs_request_failed path=%s exc=%s detail=%s",
+            path, type(exc).__name__, detail,
+        )
 
     if "信息未完善" in detail:
         return "患者信息未完善，请完善患者信息后再进行签名"

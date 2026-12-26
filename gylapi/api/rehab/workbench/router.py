@@ -25,9 +25,31 @@ def workbench(request: Request) -> Any:
     try:
         data = _params(request)
         raw_sid = str(data.get("staff_id") or "").strip()
-        if not raw_sid.isdigit():
-            raise ClinicalError("staff_id 必须是数字")
-        sid = int(raw_sid)
+        his_hint = str(data.get("his_account") or "").strip()
+        name_hint = str(data.get("staff_name") or "").strip()
+        if raw_sid:
+            if not raw_sid.isdigit():
+                raise ClinicalError("staff_id 必须是数字")
+            sid = int(raw_sid)
+        elif his_hint or name_hint:
+            # 手机端免先拉全量人员名单：HIS 账号优先、姓名兜底定位 staff_id
+            sid = 0
+            if his_hint:
+                hit = db.query_one(
+                    "SELECT staff_id FROM rehab_staff WHERE his_account=%s LIMIT 1",
+                    (his_hint,),
+                )
+                if hit:
+                    sid = int(hit["staff_id"])
+            if not sid and name_hint:
+                hit = db.query_one(
+                    "SELECT staff_id FROM rehab_staff WHERE staff_name=%s LIMIT 1",
+                    (name_hint,),
+                )
+                if hit:
+                    sid = int(hit["staff_id"])
+        else:
+            raise ClinicalError("staff_id 或 staff_name 不能为空")
         today_raw = str(data.get("date") or "").strip()
         if today_raw:
             try:
@@ -36,20 +58,48 @@ def workbench(request: Request) -> Any:
                 raise ClinicalError("date 必须是 YYYY-MM-DD") from exc
         else:
             base = date.today()
-        days = int(data.get("days") or 4)
-        days = max(1, min(days, 15))
-        start = base - timedelta(days=days - 1)
+        # 日期范围：支持 start_date/end_date 显式区间（默认全部未完成待办时用宽区间）；
+        # 兼容旧的 date/days/end_date 口径。
+        explicit_start = str(data.get("start_date") or "").strip()
         end_raw = str(data.get("end_date") or "").strip()
-        if end_raw:
+        explicit_days = data.get("days") not in (None, "")
+        # 显式 start_date，或只给 end_date 不给 days → 新区间口径；否则兼容旧 days/end_date 口径
+        if explicit_start or (end_raw and not explicit_days):
             try:
-                end = date.fromisoformat(end_raw)
+                start = (date.fromisoformat(explicit_start) if explicit_start
+                         else base - timedelta(days=59))
+                end = date.fromisoformat(end_raw) if end_raw else base + timedelta(days=30)
             except ValueError as exc:
-                raise ClinicalError("end_date 必须是 YYYY-MM-DD") from exc
+                raise ClinicalError("start_date / end_date 必须是 YYYY-MM-DD") from exc
             if end < start:
-                raise ClinicalError("end_date 不能早于区间起点")
-            end = min(end, start + timedelta(days=60))  # 防止超宽区间拖垮查询
+                raise ClinicalError("end_date 不能早于 start_date")
+            if (end - start).days > 400:
+                start = end - timedelta(days=400)
+            days = (end - start).days + 1
         else:
-            end = base
+            days = int(data.get("days") or 4)
+            days = max(1, min(days, 15))
+            start = base - timedelta(days=days - 1)
+            if end_raw:
+                try:
+                    end = date.fromisoformat(end_raw)
+                except ValueError as exc:
+                    raise ClinicalError("end_date 必须是 YYYY-MM-DD") from exc
+                if end < start:
+                    raise ClinicalError("end_date 不能早于区间起点")
+                end = min(end, start + timedelta(days=60))  # 防止超宽区间拖垮查询
+            else:
+                end = base
+        if not sid:
+            # 登录人未匹配到康复人员名单：不阻断页面，交给 /tasks 的姓名降级拉取
+            return _ok({
+                "stats": {
+                    "staff_id": 0, "staff_name": name_hint,
+                    "todo": 0, "swap_pending": 0,
+                    "annual_leave_days": 0, "comp_leave_days": 0,
+                },
+                "date": base.isoformat(), "days": days, "rows": [],
+            })
         store = ClinicalStore(db)
         stats = store.workbench_stats(staff_id=sid, today=base.isoformat())
         rows = store.workbench_treatment(
@@ -70,7 +120,9 @@ def list_tasks(request: Request) -> Any:
             patient_id=data.get("patient_id") or None,
             status=data.get("status") or None,
             ttype=data.get("type") or None,
-            limit=int(data.get("limit") or 300),
+            date_from=data.get("date_from") or None,
+            date_to=data.get("date_to") or None,
+            limit=max(1, min(int(data.get("limit") or 300), 1000)),
         )
         return _ok({"rows": rows, "total": len(rows)})
     except Exception as exc:  # noqa: BLE001
@@ -97,6 +149,8 @@ def list_assignments(request: Request) -> Any:
         data = _params(request)
         rows = ClinicalStore(db).list_assignments(
             assign_date=data.get("assign_date") or None,
+            date_from=data.get("date_from") or None,
+            date_to=data.get("date_to") or None,
             staff_id=int(data["staff_id"]) if data.get("staff_id") else None,
             patient_id=data.get("patient_id") or None,
         )

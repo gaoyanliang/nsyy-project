@@ -90,14 +90,6 @@ class TestFreqAndPhase:
         assert rules.phase_count_from_days(7) == 3  # A2: D=7 归三期
         assert rules.phase_count_from_days(14) == 3
 
-    def test_mid_trigger(self):
-        assert not rules.mid_due(3)
-        assert rules.mid_due(4)  # MID_ASSESS_DAYS 默认 4
-
-    def test_cycle_rule(self):
-        assert rules.should_build_cycle("long")
-        assert not rules.should_build_cycle("temp")
-
 
 # ---------------- R5 科室+诊断映射 + 大类护栏 ----------------
 def _mapping(code, group, icd="", diag="", dept="", priority=100):
@@ -285,6 +277,9 @@ class TestWorkbench:
         from gylapi.api.rehab.workbench import router as clinical_router
 
         class FakeDB:
+            def __init__(self):
+                self.batch_reads = 0
+
             def query_one(self, sql, params=None):
                 if "FROM rehab_staff" in sql:
                     return {"staff_name": "张三", "annual_leave_days": 5}
@@ -299,6 +294,7 @@ class TestWorkbench:
                 return {}
 
             def query_all(self, sql, params=None):
+                self.batch_reads += 1
                 if "FROM rehab_assignment" in sql:
                     return [{
                         "assign_id": 9, "assign_date": "2026-12-19", "slot": "AM",
@@ -307,15 +303,25 @@ class TestWorkbench:
                         "item_name": "关节松动训练", "his_order_id": "O1", "plan_status": "active",
                         "patient_name": "赵雷", "dept_name": "神经内科三病区",
                         "ward_name": "神经康复病区", "bed_no": "12", "gender": "男", "age": "59岁",
+                    }, {
+                        "assign_id": 10, "assign_date": "2026-12-19", "slot": "PM",
+                        "patient_id": "079673", "visit_no": "V2", "plan_id": 5,
+                        "role": "therapist", "source": "auto", "start_status": "未开始",
+                        "item_name": "关节松动训练", "his_order_id": "O2", "plan_status": "active",
+                        "patient_name": "李雷", "dept_name": "神经内科三病区",
+                        "ward_name": "神经康复病区", "bed_no": "13", "gender": "女", "age": "60岁",
                     }]
-                if "FROM rehab_treatment_log" in sql:
-                    return [{"visit_no": "V1", "his_order_id": "O1", "treat_date": "2026-12-19",
-                             "form_record_id": 77, "source": "manual"}]
+                if "sheet.kind" in sql and "FROM rehab_form_record" in sql:
+                    # 治疗记录单（kind=log），period 存医嘱ID；用于判定 treat_record/treated
+                    return [{"record_id": 77, "period": "O1", "values_json": "{}",
+                             "status": "submitted", "visit_no": "V1",
+                             "schema_json": "{}"}]
                 if "FROM rehab_assessment" in sql:
                     return [{"visit_no": "V1"}]
                 return []
 
-        monkeypatch.setattr(clinical_router, "db", FakeDB())
+        fake_db = FakeDB()
+        monkeypatch.setattr(clinical_router, "db", fake_db)
         app = FastAPI()
         app.include_router(clinical_router.router)
         resp = TestClient(app).get("/rehab/clinical/workbench", params={"staff_id": 5, "date": "2026-12-19"})
@@ -324,16 +330,19 @@ class TestWorkbench:
         assert body["code"] == 20000
         data = body["data"]
         assert data["stats"] == {
-            "staff_name": "张三", "todo": 3, "swap_pending": 2,
+            "staff_id": 5, "staff_name": "张三", "todo": 3, "swap_pending": 2,
             "annual_leave_days": 4.0, "comp_leave_days": 2.5,
         }
         row = data["rows"][0]
         assert row["treated"] is True       # start_status=已执行
-        assert row["treat_record"] is True  # 有 form_record_id
+        assert row["treat_record"] is True  # 有治疗记录单（kind=log）
         assert row["assess_done"] is True   # 有已提交评定单
         # 待办列表所需患者身份信息随分配带出（姓名/科室/病区/床号）。
         assert (row["patient_name"], row["dept_name"], row["ward_name"], row["bed_no"]) == (
             "赵雷", "神经内科三病区", "神经康复病区", "12")
+        # 两条分配仍只批量读取治疗流水/评定单各一次，不能退化为逐行 N+1。
+        assert fake_db.batch_reads == 3
+        assert data["rows"][1]["assess_done"] is False
 
     def test_workbench_end_date_extends_range(self, monkeypatch):
         """end_date 覆盖后一天翻页：区间终点取 end_date；非法值被拒。"""
@@ -380,6 +389,48 @@ class TestWorkbench:
         app.include_router(clinical_router.router)
         body = TestClient(app).get("/rehab/clinical/workbench", params={"staff_id": "abc"}).json()
         assert body["code"] == 50000
+
+    def test_workbench_resolves_staff_by_identity(self, monkeypatch):
+        """手机端免全量人员名单：his_account 优先、姓名兜底，未匹配时不报错。"""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from gylapi.api.rehab.workbench import router as clinical_router
+
+        looked = []
+
+        class FakeDB:
+            def query_one(self, sql, params=None):
+                looked.append((sql, params))
+                if "FROM rehab_staff WHERE his_account" in sql:
+                    return {"staff_id": 7} if params == ("0007",) else None
+                if "FROM rehab_staff WHERE staff_name" in sql:
+                    return {"staff_id": 8} if params == ("王五",) else None
+                if "FROM rehab_staff WHERE staff_id" in sql:
+                    return {"staff_name": "赵六", "annual_leave_days": 5}
+                return {"n": 0}
+
+            def query_all(self, sql, params=None):
+                return []
+
+        monkeypatch.setattr(clinical_router, "db", FakeDB())
+        client = TestClient(FastAPI())
+        client.app.include_router(clinical_router.router)
+
+        by_his = client.get("/rehab/clinical/workbench", params={
+            "his_account": "0007", "staff_name": "王五",
+        }).json()
+        assert by_his["code"] == 20000
+        assert by_his["data"]["stats"]["staff_id"] == 7
+        assert "his_account" in looked[0][0]
+        assert not any("WHERE staff_name=%s" in sql for sql, _ in looked)  # HIS 账号命中即不再按姓名查
+
+        by_name = client.get("/rehab/clinical/workbench", params={"staff_name": "王五"}).json()
+        assert by_name["data"]["stats"]["staff_id"] == 8
+
+        unmatched = client.get("/rehab/clinical/workbench", params={"staff_name": "查无此人"}).json()
+        assert unmatched["code"] == 20000
+        assert unmatched["data"]["stats"]["staff_id"] == 0
+        assert unmatched["data"]["rows"] == []
 
 
 # ---------------- 评定单映射管理（store 写操作 + 审计）----------------
@@ -647,11 +698,10 @@ class TestOrderVoid:
         store = ClinicalStore(FakeDB())
         store.list_orders()
         store.list_plans()
-        store.list_treatment_logs()
         store.list_tasks()
         store.list_assessments()
         joined = "\n".join(seen)
-        assert joined.count("rehab_order_void") >= 5
+        assert joined.count("rehab_order_void") >= 4
         assert "void_plan_filter_sql" not in joined  # 已展开为 SQL
         assert "vp.plan_id" in joined  # assessment/task 经 plan_id 关联
         # include_voided=True 时不加排除
@@ -665,3 +715,701 @@ class TestOrderVoid:
             "NOT EXISTS (SELECT 1 FROM rehab_order_void v WHERE v.his_order_id = his_order_id)")
         assert "t.his_order_id" in ClinicalStore.void_filter_sql("t")
         assert "a.plan_id" in ClinicalStore.void_plan_filter_sql("a.plan_id")
+
+
+# ---------------- 医嘱 HIS 增量抓取（2026-12-24） ----------------
+class TestOrderSyncHis:
+    def test_build_order_sql_incremental_cursor(self):
+        """无游标用 now()-5min 起步；有游标用严格大于。"""
+        from datetime import datetime, timedelta
+        from gylapi.api.rehab.record import sync_job
+
+        sql, args = sync_job.build_order_sql("2026-12-23 12:00:00")
+        assert "yb.xiugaisj > %s" in sql
+        assert args == ("2026-12-23 12:00:00",)
+        # 白名单固定写进 SQL
+        assert "'67202'" in sql and "'51323'" in sql and "'93043'" in sql
+        assert "'135264'" in sql and "'83355'" in sql
+        # 未确认状态被排除
+        assert "yb.yizhuzt not in (-1,0,1)" in sql
+
+        sql2, args2 = sync_job.build_order_sql("")
+        assert "yb.xiugaisj >= %s" in sql2
+        start = datetime.strptime(args2[0], "%Y-%m-%d %H:%M:%S")
+        assert abs((datetime.now() - timedelta(minutes=5) - start).total_seconds()) < 60
+
+    def test_his_order_id_prefers_yizhuid(self):
+        """医嘱ID（yizhuid）才是医嘱记录唯一项；医嘱项目ID 记为 item_code。"""
+        row = {
+            "病人住院id": "7200687", "住院号": "P00123", "病历号": "",
+            "医嘱ID": "Y999001", "医嘱项目ID": "4679849", "医嘱名称": "运动疗法",
+            "频次": "每日一次", "医嘱标志": "长嘱", "医嘱状态": "已执行",
+            "医嘱开始执行时间": "2026-12-23 08:00:00", "修改时间": "2026-12-23 12:00:00",
+        }
+        n = service.normalize_order(row)
+        assert n["his_order_id"] == "Y999001"
+        assert n["item_code"] == "4679849"
+
+    def test_cancelled_and_stopped_semantics(self):
+        """已停止 → stopped；已撤销 → cancelled；已确认/已执行 → active。"""
+        base = {"病人住院id": "1", "医嘱ID": "Y1", "医嘱标志": "长嘱", "医嘱名称": "针灸"}
+        assert service.normalize_order(dict(base, 医嘱状态="已停止"))["status"] == "stopped"
+        assert service.normalize_order(dict(base, 医嘱状态="已撤销"))["status"] == "cancelled"
+        assert service.normalize_order(dict(base, 医嘱状态="已确认"))["status"] == "active"
+        assert service.normalize_order(dict(base, 医嘱状态="已执行"))["status"] == "active"
+
+    def test_sync_orders_cancelled_plan_and_close_tasks(self):
+        """已撤销：计划置 cancelled 并关闭未完成待办；已停止：计划置 stopped 不关待办。"""
+        class FakeStore:
+            def __init__(self):
+                self.plan_status = []
+                self.closed = []
+
+            def upsert_visit(self, **kwargs):
+                return 1
+
+            def upsert_order(self, item):
+                return 1, True
+
+            def upsert_plan(self, item, operator=None):
+                self.plan_status.append(item["status"])
+                return len(self.plan_status), True
+
+            def close_open_tasks_for_plan(self, plan_id, operator=""):
+                self.closed.append(plan_id)
+                return 2 if plan_id == 1 else 0
+
+        rows = [
+            {"病人住院id": "1", "医嘱ID": "Y1", "医嘱标志": "长嘱", "医嘱名称": "针灸",
+             "医嘱状态": "已撤销", "医嘱开始执行时间": "2026-12-20 08:00:00"},
+            {"病人住院id": "1", "医嘱ID": "Y2", "医嘱标志": "长嘱", "医嘱名称": "按摩",
+             "医嘱状态": "已停止", "医嘱开始执行时间": "2026-12-21 08:00:00"},
+        ]
+        store = FakeStore()
+        stats = service.sync_orders(store, rows, operator="dev")
+        assert store.plan_status == ["cancelled", "stopped"]
+        assert store.closed == [1]
+        assert stats["tasks_closed"] == 2
+
+    class _FakeRedis:
+        """只实现同步锁用到的 SET NX EX / EVAL 的假 Redis。"""
+
+        def __init__(self) -> None:
+            self.values: dict[str, str] = {}
+            self.ops: list[tuple[str, str]] = []
+
+        def set(self, key, value, nx=False, ex=None):
+            self.ops.append(("set", key))
+            if nx and key in self.values:
+                return None
+            self.values[key] = value
+            return True
+
+        def eval(self, script, numkeys, key, token):
+            self.ops.append(("eval", key))
+            if self.values.get(key) == token:
+                del self.values[key]
+                return 1
+            return 0
+
+    def test_sync_from_his_uses_redis_global_lock(self, monkeypatch):
+        """同一时间只允许一个同步任务：锁被占用时直接拒绝，完成后释放。"""
+        from gylapi.api.rehab.record import sync_job
+
+        fake_redis = self._FakeRedis()
+        monkeypatch.setattr(sync_job, "redis_client", type("R", (), {"raw": fake_redis})())
+        monkeypatch.setattr(sync_job, "db", object())
+        monkeypatch.setattr(sync_job, "ClinicalStore", lambda db: type("S", (), {
+            "get_sync_state": lambda self, key: "",
+            "set_sync_state": lambda self, key, value: None,
+            "mark_overdue_tasks": lambda self: 0,
+        })())
+        monkeypatch.setattr(sync_job, "fetch_his_orders", lambda cursor: ([], ""))
+
+        # 第一次占用锁并执行
+        stats = sync_job.sync_from_his(operator="dev")
+        assert stats["rows"] == 0
+        assert fake_redis.values == {}  # 执行完已释放
+        assert ("set", sync_job.SYNC_LOCK_KEY) in fake_redis.ops
+        assert ("eval", sync_job.SYNC_LOCK_KEY) in fake_redis.ops
+
+        # 锁被别的任务占用时，新任务被拒绝且不访问 HIS
+        fake_redis.values[sync_job.SYNC_LOCK_KEY] = "other-task"
+        called = []
+        monkeypatch.setattr(sync_job, "fetch_his_orders", lambda cursor: called.append(cursor) or ([], ""))
+        import pytest as _pytest
+        with _pytest.raises(sync_job.SyncAlreadyRunning):
+            sync_job.sync_from_his(operator="dev")
+        assert called == []
+
+    def test_sync_from_his_cursor_advances_after_success(self, monkeypatch):
+        """入库成功后游标推进到本批最大 xiugaisj；失败不推进。"""
+        from gylapi.api.rehab.record import sync_job
+
+        monkeypatch.setattr(sync_job, "redis_client", type("R", (), {"raw": self._FakeRedis()})())
+        state = {"rehab_order_update_time": "2026-12-23 11:00:00"}
+        set_calls = []
+
+        class FakeStore:
+            def get_sync_state(self, key):
+                return state.get(key, "")
+
+            def set_sync_state(self, key, value):
+                set_calls.append((key, value))
+                state[key] = value
+
+        class FakeForm:
+            pass
+
+        monkeypatch.setattr(sync_job, "db", object())
+        monkeypatch.setattr(
+            sync_job, "ClinicalStore", lambda db: FakeStore()
+        )
+        rows = [
+            {"病人住院id": "1", "医嘱ID": "Y1", "医嘱名称": "针灸", "医嘱状态": "已执行",
+             "修改时间": "2026-12-23 12:00:00"},
+            {"病人住院id": "2", "医嘱ID": "Y2", "医嘱名称": "按摩", "医嘱状态": "已执行",
+             "修改时间": "2026-12-23 12:05:00"},
+        ]
+        monkeypatch.setattr(sync_job, "fetch_his_orders", lambda cursor: (rows, "2026-12-23 12:05:00"))
+        monkeypatch.setattr(sync_job, "run_sync", lambda rows, operator, cursor: {"rows": 2})
+        stats = sync_job.sync_from_his(operator="dev")
+        assert set_calls == [(sync_job.SYNC_KEY, "2026-12-23 12:05:00")]
+        assert stats["cursor"] == "2026-12-23 12:05:00"
+
+        # 失败不推进游标
+        set_calls.clear()
+        monkeypatch.setattr(sync_job, "fetch_his_orders", lambda cursor: (rows, "2026-12-23 12:06:00"))
+
+        def boom(rows, operator, cursor):
+            raise RuntimeError("入库失败")
+
+        monkeypatch.setattr(sync_job, "run_sync", boom)
+        import pytest as _pytest
+        with _pytest.raises(RuntimeError):
+            sync_job.sync_from_his(operator="dev")
+        assert set_calls == []
+
+    def test_sync_route_rejects_manual_rows(self, monkeypatch):
+        """手动同步接口只允许调 HIS 抓取，不接受前端 rows。"""
+        from fastapi import FastAPI
+        from fastapi.testclient import TestClient
+        from gylapi.api.body import BodyCaptureMiddleware
+        from gylapi.api.rehab.record import router as record_router
+
+        app = FastAPI()
+        app.add_middleware(BodyCaptureMiddleware)
+        app.include_router(record_router.router)
+        called = []
+        monkeypatch.setattr(
+            "gylapi.api.rehab.record.sync_job.sync_from_his",
+            lambda operator=None: called.append(operator) or {"rows": 0},
+        )
+        resp = TestClient(app).post(
+            "/rehab/clinical/orders/sync?confirm=true",
+            json={"rows": [{"visit_no": "1"}]},
+        )
+        body = resp.json()
+        assert body["code"] == 50000
+        assert "只能从 HIS 抓取" in body["res"]
+        assert called == []
+
+        # 手动接口必须走 HIS 抓取，不带 rows 时允许调用
+        ok = TestClient(app).post(
+            "/rehab/clinical/orders/sync?confirm=true", json={}
+        ).json()
+        assert ok["code"] == 20000
+        # 未传操作人时不再固定兜底人名，统一记为「系统」
+        assert called and called[0] == "系统"
+
+
+class TestStoreHardening:
+    """2026-12-25 后端加固：累计次数不被同步清零、逾期含 doing、
+    撤销关闭分配待办、游标只进不退、列表 limit 上限。"""
+
+    def test_upsert_plan_update_does_not_reset_done_counts(self):
+        """HIS 同步不带 done_sessions/done_days，UPDATE 不得把累计次数写成 0。"""
+        from gylapi.api.rehab.record.store import ClinicalStore
+
+        calls: list[tuple[str, tuple]] = []
+
+        class _Cur:
+            def execute(self, sql, params=None):
+                calls.append((sql, params or ()))
+
+            def fetchone(self):
+                return {"plan_id": 7}
+
+            def lastrowid(self):
+                return 7
+
+        class _Tx:
+            def __enter__(self):
+                return _Cur()
+
+            def __exit__(self, *a):
+                return False
+
+        class _DB:
+            def transaction(self):
+                return _Tx()
+
+        store = ClinicalStore(_DB())
+        store.upsert_plan({"his_order_id": "H1", "status": "stopped", "end_at": "2026-12-25 10:00:00"}, operator="dev")
+        updates = [(sql, args) for sql, args in calls if sql.startswith("UPDATE rehab_care_plan")]
+        assert len(updates) == 1
+        sql, args = updates[0]
+        assert "done_sessions" not in sql and "done_days" not in sql
+        assert args[:2] == ("2026-12-25 10:00:00", "stopped")
+
+        # 显式带累计次数（人工/分析场景）时才覆盖
+        calls.clear()
+        store.upsert_plan({"his_order_id": "H1", "status": "active",
+                           "done_sessions": 3, "done_days": 2}, operator="dev")
+        sql, args = [(s, a) for s, a in calls if s.startswith("UPDATE rehab_care_plan")][0]
+        assert "done_sessions=%s" in sql
+        assert args[2:] == (3, 2, 7)
+
+    def test_mark_overdue_tasks_covers_doing(self):
+        from gylapi.api.rehab.record.store import ClinicalStore
+
+        seen = {}
+
+        class _Cur:
+            rowcount = 2
+
+            def execute(self, sql, params=None):
+                seen["sql"] = sql
+                seen["params"] = params
+
+        class _Tx:
+            def __enter__(self):
+                return _Cur()
+
+            def __exit__(self, *a):
+                return False
+
+        class _DB:
+            def transaction(self):
+                return _Tx()
+
+        n = ClinicalStore(_DB()).mark_overdue_tasks()
+        assert n == 2
+        assert "status IN ('todo','doing')" in seen["sql"]
+
+    def test_close_open_tasks_for_plan_also_closes_assignment_tasks(self):
+        """撤销/停止医嘱时，管理员手动分配生成的「待治疗/待评定」提醒也要关。"""
+        from gylapi.api.rehab.record.store import ClinicalStore
+
+        sqls: list[tuple[str, tuple]] = []
+
+        class _Cur:
+            def __init__(self):
+                self._rows = [{"assign_id": 11}, {"assign_id": 12}]
+                self.rowcount = 0
+
+            def execute(self, sql, params=None):
+                sqls.append((sql, params or ()))
+                self.rowcount = 1 if "rehab_task" in sql else 0
+
+            def fetchall(self):
+                return self._rows
+
+        class _Tx:
+            def __enter__(self):
+                return _Cur()
+
+            def __exit__(self, *a):
+                return False
+
+        class _DB:
+            def transaction(self):
+                return _Tx()
+
+        closed = ClinicalStore(_DB()).close_open_tasks_for_plan(7, operator="dev")
+        assert closed == 2
+        task_updates = [s for s, _ in sqls if s.startswith("UPDATE rehab_task")]
+        assert len(task_updates) == 2
+        assert "source_type='plan'" in task_updates[0]
+        assert "source_type='assignment'" in task_updates[1]
+        assign_select = [a for s, a in sqls if s.startswith("SELECT assign_id FROM rehab_assignment")]
+        assert assign_select == [(7,)]
+
+    def test_set_sync_state_only_moves_forward(self):
+        from gylapi.api.rehab.record.store import ClinicalStore
+
+        captured: list[tuple[str, tuple]] = []
+
+        class _DB:
+            def execute(self, sql, params=None):
+                captured.append((sql, params or ()))
+
+        store = ClinicalStore(_DB())
+        captured.clear()
+        store.set_sync_state("rehab_order_update_time", "2026-12-25 10:00:00")
+        sql, params = captured[0]
+        assert "IF(VALUES(`last_value`) > `last_value`" in sql
+        assert params == ("rehab_order_update_time", "2026-12-25 10:00:00")
+
+        # 空游标不写
+        store.set_sync_state("rehab_order_update_time", "   ")
+        assert len(captured) == 1
+
+    def test_router_clamps_limit(self):
+        from gylapi.api.rehab.record.router import _limit
+        assert _limit({}, 200) == 200
+        assert _limit({"limit": "999999"}, 500) == 1000
+        assert _limit({"limit": 0}, 500) == 500
+        assert _limit({"limit": "abc"}, 500) == 500
+
+
+# ---------------- 待分配计划手动分配 + 下次治疗时间（2026-12-24） ----------------
+class TestPlanAssignAndNextTreat:
+    def test_unassigned_query_only_active_and_not_assigned(self):
+        """待分配计划：只取 active 且未被 rehab_assignment 引用的计划。"""
+        from gylapi.api.rehab.record.store import ClinicalStore
+
+        captured = {}
+
+        class FakeDB:
+            def query_all(self, sql, params=None):
+                captured["sql"] = sql
+                return []
+
+        ClinicalStore(FakeDB()).list_unassigned_plans()
+        sql = captured["sql"]
+        assert "p.status = 'active'" in sql
+        assert "NOT EXISTS (SELECT 1 FROM rehab_assignment" in sql
+
+    def test_assign_plan_role_must_match_staff(self, monkeypatch):
+        """岗位必须与人员岗位一致；计划需 active。"""
+        from gylapi.api.rehab.record import service as svc
+        from gylapi.api.rehab.record.service import assign_plan
+
+        store = _FakeAssignStore()
+        store.plan = {"plan_id": 1, "status": "active", "patient_id": "P1", "visit_no": "V1"}
+        monkeypatch.setattr(
+            "gylapi.api.rehab.schedule.store.RehabStore",
+            lambda db: _FakeStaffStore({"staff_id": 5, "role": "therapist", "staff_name": "张治疗"}),
+        )
+        with pytest.raises(svc.ClinicalError, match="岗位不一致"):
+            assign_plan(store, plan_id=1, staff_id=5, role="assessor",
+                        assign_date="2026-12-24", slot="AM", operator="管理员")
+        store.plan = None
+        with pytest.raises(svc.ClinicalError, match="治疗计划不存在"):
+            assign_plan(store, plan_id=9, staff_id=5, role="therapist",
+                        assign_date="2026-12-24", slot="AM", operator="管理员")
+        store.plan = {"plan_id": 1, "status": "stopped", "patient_id": "P1", "visit_no": "V1"}
+        with pytest.raises(svc.ClinicalError, match="只有 active 计划可分配"):
+            assign_plan(store, plan_id=1, staff_id=5, role="therapist",
+                        assign_date="2026-12-24", slot="AM", operator="管理员")
+
+    def test_assign_plan_success_and_assessor_triggers_assessment(self, monkeypatch):
+        from gylapi.api.rehab.record import service as svc
+        from gylapi.api.rehab.record.service import assign_plan
+
+        store = _FakeAssignStore()
+        store.plan = {"plan_id": 1, "status": "active", "patient_id": "P1", "visit_no": "V1"}
+        monkeypatch.setattr(
+            "gylapi.api.rehab.schedule.store.RehabStore",
+            lambda db: _FakeStaffStore({"staff_id": 5, "role": "assessor", "staff_name": "李评估"}),
+        )
+        built = []
+        monkeypatch.setattr(svc, "build_assessment_plan",
+                            lambda *a, **k: built.append((a, k)) or [7])
+        res = assign_plan(store, plan_id=1, staff_id=5, role="assessor",
+                          assign_date="2026-12-24", slot="AM", operator="管理员",
+                          with_assessment=True)
+        assert res["assign_id"] == 11 and res["role"] == "assessor"
+        assert res["assessment_ids"] == [7]
+        assert store.last_item["source"] == "manual"
+        assert store.last_item["role"] == "assessor"
+        # 分配后自动建待办提醒被分配人（评估师 -> 首次评定待办）
+        assert res["task_id"] == 21
+        assert store.last_task["type"] == "assessment_initial"
+        assert store.last_task["source_type"] == "assignment"
+        assert store.last_task["source_id"] == "11"
+        assert store.last_task["assignee"] == "李评估"
+
+    def test_set_plan_next_treat_and_invalid_value(self, monkeypatch):
+        from gylapi.api.rehab.record.store import ClinicalStore, ClinicalError, _parse_dt_strict
+
+        assert _parse_dt_strict("2026-12-25 09:30") == "2026-12-25 09:30:00"
+        assert _parse_dt_strict("2026-12-25 09:30:00") == "2026-12-25 09:30:00"
+        assert _parse_dt_strict("2026-12-25") == "2026-12-25 00:00:00"
+        with pytest.raises(ClinicalError):
+            _parse_dt_strict("not-a-date")
+
+        class FakeCur:
+            rowcount = 1
+            lastrowid = 1
+
+            def __init__(self):
+                self.sql = ""
+                self.params = None
+
+            def execute(self, sql, params=None):
+                self.sql = sql
+                self.params = params
+
+            def fetchone(self):
+                return None
+
+        class FakeTx:
+            def __init__(self):
+                self.cur = FakeCur()
+
+            def __enter__(self):
+                return self.cur
+
+            def __exit__(self, *a):
+                return False
+
+        class FakeDB:
+            def __init__(self):
+                self.execs = []
+
+            def transaction(self):
+                return FakeTx()
+
+            def execute(self, sql, params=None):
+                self.execs.append((sql, params))
+
+            def query_one(self, sql, params=None):
+                if "ALTER TABLE" in sql:
+                    raise Exception("already exists")
+                if "FROM rehab_care_plan" in sql:
+                    return {"plan_id": 1, "status": "active", "next_treat_at": None}
+                return None
+
+            def query_all(self, sql, params=None):
+                return []
+
+        db = FakeDB()
+        store = ClinicalStore(db)
+        monkeypatch.setattr(store, "_log", lambda *a, **k: None)
+        res = store.set_plan_next_treat(1, "2026-12-25 09:30", operator="张治疗")
+        assert res is not None
+
+
+class _FakeAssignStore:
+    def __init__(self):
+        self.plan = None
+        self.last_item = None
+        self.last_task = None
+        self._db = object()
+
+    def get_plan(self, plan_id):
+        return self.plan
+
+    def upsert_assignment(self, item, *, operator):
+        self.last_item = item
+        return 11
+
+    def add_task(self, item, *, operator="system"):
+        self.last_task = item
+        return 21
+
+
+class _FakeStaffStore:
+    def __init__(self, staff):
+        self._staff = staff
+
+    def get_staff(self, staff_id):
+        return self._staff
+
+
+def test_set_plan_next_treat_creates_and_updates_task(monkeypatch):
+    """设置下次治疗时间 → 幂等生成 next_treat 待办（due_at=约定时间）；清空 → 取消待办。"""
+    from gylapi.api.rehab.record.store import ClinicalStore
+
+    rows = {"existing_task": None}
+    executed = []
+
+    class FakeCur:
+        rowcount = 1
+
+        def __init__(self):
+            self._row = None
+
+        def execute(self, sql, params=None):
+            executed.append((sql, params))
+            if "SELECT task_id FROM rehab_task" in sql:
+                self._row = rows["existing_task"]
+            elif "INSERT INTO rehab_task" in sql:
+                rows["existing_task"] = {"task_id": 99}
+            self.lastrowid = 99
+
+        def fetchone(self):
+            return self._row
+
+    class FakeTx:
+        def __enter__(self):
+            return FakeCur()
+
+        def __exit__(self, *a):
+            return False
+
+    class FakeDB:
+        def transaction(self):
+            return FakeTx()
+
+        def query_one(self, sql, params=None):
+            if "FROM rehab_assignment a" in sql:
+                return {"staff_name": "张治疗"}
+            if "rehab_care_plan" in sql and "SELECT *" in sql:
+                return {"plan_id": 1, "patient_id": "P1", "visit_no": "V1",
+                        "item_name": "针灸", "next_treat_at": None, "status": "active"}
+            return None
+
+        def query_all(self, sql, params=None):
+            return []
+
+    store = ClinicalStore(FakeDB())
+    monkeypatch.setattr(store, "_log", lambda *a, **k: None)
+    store.set_plan_next_treat(1, "2026-12-25 09:30", operator="张治疗")
+    insert = [s for s, _ in executed if "INSERT INTO rehab_task" in s]
+    assert insert, "应生成 next_treat 待办"
+    args = [p for s, p in executed if "INSERT INTO rehab_task" in s][0]
+    assert args[4] == "2026-12-25 09:30:00"   # due_at 即约定时间
+    assert args[0] == "1"                     # source_id = plan_id
+
+    # 清空下次治疗时间 → 取消待办
+    executed.clear()
+    store.set_plan_next_treat(1, "", operator="张治疗")
+    cancel = [s for s, _ in executed if "status='cancelled'" in s]
+    assert cancel
+
+
+def test_list_assignments_supports_date_range():
+    """分配列表支持 date_from/date_to 查询多天（含两端）；单日仍用 assign_date。"""
+    from gylapi.api.rehab.record.store import ClinicalStore
+
+    captured = {}
+
+    class FakeDB:
+        def query_all(self, sql, params=None):
+            captured["sql"], captured["params"] = sql, params
+            return []
+
+    store = ClinicalStore(FakeDB())
+    store.list_assignments(date_from="2026-12-20", date_to="2026-12-24")
+    assert "a.assign_date >= %s" in captured["sql"]
+    assert "a.assign_date <= %s" in captured["sql"]
+    assert captured["params"][:2] == ("2026-12-20", "2026-12-24")
+
+    store.list_assignments(assign_date="2026-12-24")
+    assert "a.assign_date = %s" in captured["sql"]
+    assert captured["params"][0] == "2026-12-24"
+
+
+def test_duty_staff_only_admin_duty_and_role_filter():
+    """当班人员查询：只算行政班/值班（不含调休/年假），可按岗位过滤。"""
+    from gylapi.api.rehab.schedule.store import RehabStore
+
+    captured = {}
+
+    class FakeDB:
+        def query_all(self, sql, params=None):
+            captured["sql"], captured["params"] = sql, params
+            return []
+
+    RehabStore(FakeDB()).duty_staff("2026-12-24", "AM", role="therapist")
+    sql, params = captured["sql"], captured["params"]
+    assert "r.slot_type IN ('admin','duty')" in sql
+    assert "s.role = %s" in sql
+    assert "comp_leave" not in sql and "annual_leave" not in sql
+    assert tuple(params) == ("2026-12-24", "AM", "therapist")
+    # 非法时段拒绝
+    with pytest.raises(ValueError):
+        RehabStore(FakeDB()).duty_staff("2026-12-24", "XX")
+
+
+def test_duty_staff_assessor_returns_all_active_assessors():
+    """评估师排班表无 assessor 行：分配评估师时返回全部在册评估师（不按排班过滤）。"""
+    from gylapi.api.rehab.schedule.store import RehabStore
+
+    captured = {}
+
+    class FakeDB:
+        def query_all(self, sql, params=None):
+            captured["sql"], captured["params"] = sql, params
+            return []
+
+    RehabStore(FakeDB()).duty_staff("2026-12-25", "AM", role="assessor")
+    sql, params = captured["sql"], captured["params"]
+    assert "FROM rehab_staff s" in sql and "rehab_schedule" not in sql
+    assert "s.role = %s" in sql
+    assert tuple(params) == ("assessor",)
+
+
+def test_assessment_pick_task_assignee_is_assigned_assessor():
+    """待选模板/待复核待办的责任人应是被分配的评估师，而不是分配操作人。"""
+    from unittest.mock import MagicMock, patch
+
+    from gylapi.api.rehab.record import service as svc
+
+    tasks = []
+    store = MagicMock()
+    store.get_plan.return_value = {
+        "plan_id": 174, "is_first": 1, "diagnosis": "未知诊断", "dept_name": "未知科室",
+        "special_type": "", "visit_no": "7309116", "patient_id": "127351",
+        "item_name": "腰部疾病推拿",
+    }
+    store.list_mappings.return_value = []
+    store.create_assessment.return_value = 87
+    store.add_task.side_effect = lambda item, operator=None: tasks.append(item) or 21
+    with patch.object(svc.rules, "match_general_template", return_value={
+        "sheet_code": "", "need_pick": True, "need_review": 0,
+        "clinical_group": "", "reason": "unresolved",
+    }):
+        svc.build_assessment_plan(
+            store, 174, operator="刘春敏", is_new=True, done_days=0, assignee="付漫漫",
+        )
+    assert tasks and tasks[0]["type"] == "template_pick"
+    assert tasks[0]["assignee"] == "付漫漫"
+
+
+def test_list_tasks_supports_open_status_and_date_range():
+    """工单待办列表：status='open' = 未完成；date_from/date_to 按 due_at 过滤。"""
+    from gylapi.api.rehab.record.store import ClinicalStore
+
+    captured = {}
+
+    class FakeDB:
+        def query_all(self, sql, params=None):
+            captured["sql"], captured["params"] = sql, params
+            return []
+
+    store = ClinicalStore(FakeDB())
+    store.list_tasks(status="open", date_from="2026-12-20", date_to="2026-12-26")
+    sql, params = captured["sql"], captured["params"]
+    assert "t.status IN ('todo','doing','overdue')" in sql
+    assert "t.due_at >= %s" in sql
+    assert "DATE_ADD(%s, INTERVAL 1 DAY)" in sql
+    assert params[:2] == ("2026-12-20 00:00:00", "2026-12-26")
+
+    # 具体状态仍按等值过滤
+    store.list_tasks(status="done")
+    assert "t.status = %s" in captured["sql"]
+    assert captured["params"][0] == "done"
+
+
+def test_workbench_and_tasks_expose_visit_seq():
+    """手机工单患者详情展示住院次数：两处取数都必须带出 rehab_visit.visit_seq。"""
+    from gylapi.api.rehab.record.store import ClinicalStore
+
+    captured = []
+
+    class FakeDB:
+        def query_all(self, sql, params=None):
+            captured.append(sql)
+            return []
+
+    store = ClinicalStore(FakeDB())
+    store.list_tasks(assignee="测试")
+    store.workbench_treatment(staff_id=1, start_date="2026-12-01", end_date="2026-12-31")
+    assert len(captured) >= 2
+    assert "v.visit_seq" in captured[0]
+    assert "v.visit_seq" in captured[1]
+

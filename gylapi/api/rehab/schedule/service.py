@@ -108,11 +108,6 @@ def manual_credit_key(day: date, staff_id: int) -> str:
     return f"{day.isoformat()}|manual|{staff_id}"
 
 
-def generated_credit_key(day: date, dept_code: str, role: str, staff_id: int) -> str:
-    """生成逻辑的额度键，用于人工改值班时回收原额度。"""
-    return f"{day.isoformat()}|{dept_code}|{role}|{staff_id}"
-
-
 def credit_window(day: date) -> tuple[date, date]:
     """值班次日起 1 个自然月的调休有效区间，且不超过当年 12/31。
 
@@ -315,11 +310,6 @@ def _stable_offset(key: str, span: int) -> int:
         h ^= ord(ch)
         h = (h * 0x01000193) & 0xFFFFFFFF
     return h % span
-
-
-def week_bounds(day: date) -> tuple[date, date]:
-    monday = day - timedelta(days=day.weekday())
-    return monday, monday + timedelta(days=6)
 
 
 def _pick_duty_staff(

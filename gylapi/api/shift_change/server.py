@@ -15,6 +15,7 @@ from ...core.redis import (
     new_lock_token,
 )
 from ...common import legacy_global_tools as global_tools
+from ..legacy import BusinessError
 from . import shift_change_config
 from .shift_change_config import PATIENT_TYPE_ORDER, LOCK_KEY_DEPT_LIST, CACHE_KEY_DEPT_LIST, \
     LOCK_EXPIRE_SECONDS, CACHE_EXPIRE_SECONDS, CACHE_KEY_SINGLE_CONFIG, CACHE_KEY_ALL_CONFIG, \
@@ -29,13 +30,13 @@ pool = redis.ConnectionPool(host=global_config.REDIS_HOST, port=global_config.RE
 def delete_shift_data(record_id):
     record = db.query_one("select * from nsyy_gyl.scs_patients where id = %s and is_deleted = 0 ", (record_id, ))
     if not record:
-        raise Exception("不存在此交接班数据")
+        raise BusinessError("不存在此交接班数据")
 
     shift_classes = record.get('shift_classes')
     dept_id = record.get('patient_dept_id') if shift_classes and str(shift_classes).startswith('1-') else record.get('patient_ward_id')
     if db.query_one("select * from nsyy_gyl.scs_shift_info where shift_date = %s and dept_id = %s "
                     "and shift_classes = %s and archived = 1", (record.get('shift_date'), dept_id, shift_classes)):
-        raise Exception("该班次已归档无法在修改或新增数据")
+        raise BusinessError("该班次已归档无法在修改或新增数据")
 
     db.execute(
         "UPDATE nsyy_gyl.scs_patients SET is_deleted = 1, zhuyuanhao = %s where id = %s",
@@ -198,7 +199,7 @@ def query_shift_change_date_by_key(json_data):
     zhuyuanhao = json_data.get('zhuyuanhao')
     doctor_name = json_data.get('doctor_name')
     if not dept_id and not zhuyuanhao and not doctor_name:
-        raise Exception("请选择科室/住院号/主治医生")
+        raise BusinessError("请选择科室/住院号/主治医生")
     # 参数化：住院号与医生姓名来自用户请求，禁止拼进 SQL
     query_params: list = []
     condition_sql = (
@@ -319,7 +320,7 @@ def update_shift_change_data(json_data):
         "and dept_id = %s and shift_classes = %s and archived = 1",
         (json_data.get('shift_date'), dept_id, archived_classes),
     ):
-        raise Exception("该班次已归档无法在修改或新增数据")
+        raise BusinessError("该班次已归档无法在修改或新增数据")
 
     if 'id' in json_data:
         # 更新交班数据
@@ -375,7 +376,7 @@ def update_patient_count(json_data):
         "and dept_id = %s and shift_classes = %s and archived = 1",
         (json_data.get('shift_date'), int(json_data.get('dept_id')), archived_classes),
     ):
-        raise Exception("该班次已归档无法再刷新数据，如需刷新数据请先取消归档。慎重操作")
+        raise BusinessError("该班次已归档无法再刷新数据，如需刷新数据请先取消归档。慎重操作")
 
     if int(shift_type) == 1:
         args = (json_data.get('shift_date'), f"{json_data.get('shift_type')}-{json_data.get('shift_classes')}",
@@ -407,7 +408,7 @@ def update_shift_change_bed_data(json_data):
         "and dept_id = %s and shift_classes = %s and archived = 1",
         (json_data.get('shift_date'), int(json_data.get('patient_ward_id')), archived_classes),
     ):
-        raise Exception("该班次已归档无法再刷新数据，如需刷新数据请先取消归档。慎重操作")
+        raise BusinessError("该班次已归档无法再刷新数据，如需刷新数据请先取消归档。慎重操作")
 
     if json_data.get('patient_type'):
         json_data['patient_type'] = re.sub(r'^\d+', '', json_data['patient_type'])  # 删除开头的数字
@@ -474,7 +475,7 @@ def create_or_update_shift_config(json_data):
             start = datetime.strptime(start_str.strip(), '%H:%M').time()
             end = datetime.strptime(end_str.strip(), '%H:%M').time()
     except:
-        raise Exception("时间格式错误")
+        raise BusinessError("时间格式错误")
 
 
     if json_data.get('id'):
@@ -571,7 +572,7 @@ def save_shift_info(json_data):
         archived, archived_time) VALUES (%s, %s, %s, %s, %s, %s) ON DUPLICATE KEY UPDATE archived = VALUES(archived), 
             archived_time = VALUES(archived_time) """
     else:
-        raise Exception('签名类型错误 1=交班人 2=接班人 3=护士长 4=归档 5=取消归档')
+        raise BusinessError('签名类型错误 1=交班人 2=接班人 3=护士长 4=归档 5=取消归档')
     db.execute(insert_sql, params)
 
     return ''
@@ -628,7 +629,7 @@ def doctor_sign(json_data):
                     reminder_info.append(patient.get('patient_name'))
                     continue
             if reminder_info:
-                raise Exception(f"患者 {', '.join(reminder_info)} 信息未完善，请完善患者信息后再进行签名！")
+                raise BusinessError(f"患者 {', '.join(reminder_info)} 信息未完善，请完善患者信息后再进行签名！")
 
     if user_id:
         # 如果存在医生id，说明是新的签名，如果不存在有可能是删除某一个签名，直接保存传过来的 sign——list 即可
@@ -651,7 +652,11 @@ def doctor_sign(json_data):
             ts_sign_param = {"sign_org": sign_msg, "type": "ts_gene"}
             ts_sign_ret = global_tools.call_yangcheng_sign_serve(ts_sign_param, ts_sign=True)
         except Exception as e:
-            raise Exception(f'签名服务器异常 {user_id} {user_name}', e)
+            # 内层带 reason（如 20002 用户暂未登录）= 云签业务拒绝，前端可自助处理，
+            # 归为业务可预期错误不打 ERROR；连接失败/配置错误无 reason，仍按系统异常记录。
+            reason = getattr(e, "reason", "")
+            wrapped = BusinessError if reason else Exception
+            raise wrapped(f'签名服务器异常 {user_id} {user_name}', e)
 
         sign_data = {
             "user_id": user_id, "user_name": user_name, "user_title": zhicheng,
@@ -671,7 +676,7 @@ def doctor_sign(json_data):
         insert_sql = """INSERT INTO nsyy_gyl.scs_shift_info (shift_date, shift_classes, dept_id, dept_name, head_nurser)
                 VALUES (%s, %s, %s, %s, %s) ON DUPLICATE KEY UPDATE head_nurser = VALUES(head_nurser)"""
     else:
-        raise Exception('签名类型错误 1=交班人 2=接班人 3=护士长')
+        raise BusinessError('签名类型错误 1=交班人 2=接班人 3=护士长')
 
     db.execute(insert_sql, params)
 
@@ -706,30 +711,30 @@ def is_archiving_allowed(shift_date, shift_type, shift_classes, dept_id):
            "where shift_date = %s and dept_id = %s and shift_classes = %s")
     record = db.query_one(sql, (previous_shift_date, dept_id, f"{shift_type}-{previous_shift_classes}"))
     if datetime.strptime(shift_date, "%Y-%m-%d").date() >= date(2026, 1, 12) and record and int(record.get('archived')) == 0:
-        raise Exception('上一班未归档，请先归档')
+        raise BusinessError('上一班未归档，请先归档')
 
     if not record or not record.get('incominger'):
-        raise Exception('上一班接班人未签名（归档需上一个班次接班人和本班交班人的签名）')
+        raise BusinessError('上一班接班人未签名（归档需上一个班次接班人和本班交班人的签名）')
 
     if str(dept_id) == "7907" and record.get('incominger'):
         # 肿瘤中心 需要两个签名
         incoming_list = record.get('incominger')
         incoming_list = json.loads(incoming_list)
         if len(incoming_list) < 2:
-            raise Exception('肿瘤中心交班接班需要两位医生的签名')
+            raise BusinessError('肿瘤中心交班接班需要两位医生的签名')
 
     sql = ("select outgoinger from nsyy_gyl.scs_shift_info "
            "where shift_date = %s and dept_id = %s and shift_classes = %s")
     record = db.query_one(sql, (shift_date, dept_id, f"{shift_type}-{shift_classes}"))
     if not record or not record.get('outgoinger'):
-        raise Exception('本班交班人未签名（归档需上一个班次接班人和本班交班人的签名）')
+        raise BusinessError('本班交班人未签名（归档需上一个班次接班人和本班交班人的签名）')
 
     if str(dept_id) == "7907" and record.get('outgoinger'):
         # 肿瘤中心 需要两个签名
         outgoing_list = record.get('outgoinger')
         outgoing_list = json.loads(outgoing_list)
         if len(outgoing_list) < 2:
-            raise Exception('肿瘤中心交班接班需要两位医生的签名')
+            raise BusinessError('肿瘤中心交班接班需要两位医生的签名')
 
 
 """获取医生签名图片，如果是首次签名，从云医签中获取签名"""
@@ -746,7 +751,7 @@ def get_doctor_sign_img(user_id):
         sign_img = global_tools.upload_sign_file(img_base64, is_pdf=False)
 
     if not sign_img:
-        raise Exception('云医签获取签名图片失败, 请先配置云医签')
+        raise BusinessError('云医签获取签名图片失败, 请先配置云医签')
 
     db.execute("insert into nsyy_gyl.scs_doc_sign_img (user_id, sign_img) values (%s, %s)",
                (user_id, sign_img))
@@ -1015,11 +1020,11 @@ def _validate_date_span(start_date, end_date) -> None:
         start = datetime.strptime(start_date, "%Y-%m-%d").date()
         end = datetime.strptime(end_date, "%Y-%m-%d").date()
     except (TypeError, ValueError):
-        raise Exception("日期格式错误，应为 YYYY-MM-DD")
+        raise BusinessError("日期格式错误，应为 YYYY-MM-DD")
     if end < start:
-        raise Exception("结束日期不能早于开始日期")
+        raise BusinessError("结束日期不能早于开始日期")
     if (end - start).days + 1 > MAX_QUERY_DAYS:
-        raise Exception(f"查询跨度不能超过 {MAX_QUERY_DAYS} 天")
+        raise BusinessError(f"查询跨度不能超过 {MAX_QUERY_DAYS} 天")
 
 
 def fourth_surgery(start_date, end_date, shift_type):

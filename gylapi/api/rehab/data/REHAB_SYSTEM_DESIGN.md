@@ -270,8 +270,8 @@ erDiagram
 | `rehab_plan_item` | 兼容字段，`plan_id` 与 care_plan 一一对应 | 保留仅为存量兼容 |
 | `rehab_assessment` | `assessment_id, visit_no, plan_id, kind(general/special), special_type, template_code, template_candidates, phase_count, pick_mode(history_random/manual/auto), guardrail_group, reason, status` | `reason` 记选单依据；`pick_mode` 记历史随机/人工选；`guardrail_group` 记大类护栏判定 |
 | `rehab_assess_session` | `session_id, assessment_id, phase, form_session_id, due_date, status` | 对接 `rehab_form_session` |
-| `rehab_treatment_cycle` | `cycle_id, plan_id, seq, start_date, end_date, record_session_id, status` | 仅长嘱；对接 log 记录单 |
-| `rehab_treatment_log` | `log_id, cycle_id, treat_date, staff_id, content_json, form_record_id, source(history_import/manual), charge_item, biller, charge_date, status` | 一条 = 一次治疗；历史导入 or 手动新增（#4/#15） |
+| ~~`rehab_treatment_cycle`~~ | **已停用并删除**（2026-12-25）：与执行明细表配套的长嘱周期表 | — |
+| ~~`rehab_treatment_log`~~ | **已停用并删除**（2026-12-25）：治疗事实改由治疗记录单 `rehab_form_record`（kind=log）承载，不再保存执行明细表 | — |
 | `rehab_assignment` | `assign_id, assign_date, slot, patient_id, item_id, staff_id, role, source(auto/manual/swap/admin), score, start_status(未开始/已开始)` | `start_status` 用于 R10「仅未开始可调换」 |
 | `rehab_swap_request` | `swap_id, assign_date, from_staff, to_staff, assign_ids, status(pending/accepted/rejected/cancelled/expired), created_at, decided_at` | 当日未开始任务协商调换（R10） |
 | `rehab_task` | `task_id, type, source_id, assignee, due_at, status, created_at, finished_at` | type 见 6.6 |
@@ -344,7 +344,7 @@ erDiagram
 
 ### 6.2 计划生成（R2，长临分流）
 
-- 一医嘱一计划（A1）；**临嘱**频次「一次」→ 建计划 + 评定单，**不建 treatment_cycle/记录单**；**长嘱**建记录单。
+- 一医嘱一计划（A1）；**临嘱**频次「一次」→ 建计划 + 评定单，不建记录单；**长嘱**建记录单（treatment_cycle 周期表已停用删除）。
 - 收到停止医嘱/结束时间回填 → 计划转 `stopped`，按 R16 关闭未到期阶段待办；已产生的待办不删除，标记「来源医嘱已停止」由人工决定是否完成。
 - 该住院内按 R3 取最早开始的计划标 `is_first=1`，仅用于**通用评定单**的阶段数判定。
 
@@ -396,7 +396,7 @@ score = W_load × (1 - 当日已分配数 / 当日上限)
 ### 6.5 治疗记录与记录单（R12，#1/#4/#15）
 
 - **长嘱**：一计划一 log 记录单会话（复用 `rehab_form_session` + log 模板）；**临嘱：无记录单、不写 `treatment_log`**。
-- 每次治疗结束 → 在这张单末尾**滚动新增一条动态行**（`rehab_treatment_log`），写入 `values_json`（key 带行序号），对应 `form_record`；已写行只读不覆盖；幂等键 `(cycle_id, treat_date, staff_id)`。
+- 每次治疗结束 → 在治疗记录单（`rehab_form_record`, kind=log）末尾**滚动新增一条动态行**，写入 `values_json`（key 带行序号）；已写行只读不覆盖。运行期不再落 `rehab_treatment_log` 执行明细表（2026-12-25 停用删除）。
 - 行的来源：历史从收费流水导入（`source=history_import`，一条收费=一行，带计费人/计费日期/收费项目），新数据用户手动新增（`source=manual`）；同步累计 `done_days/done_sessions` 驱动 R7/R8。
 - 计划结束 → 关闭记录单会话，提交 + 签名；字段 key 稳定，改模板名不丢历史值。
 
@@ -533,14 +533,14 @@ score = W_load × (1 - 当日已分配数 / 当日上限)
 | `rehab_care_plan` | 治疗计划（一医嘱一个；含执行次数累计） |
 | `rehab_assessment` / `rehab_assess_session` | 评定单（通用一份 + 特殊命中各一份）与阶段会话 |
 | `rehab_assess_mapping` / `rehab_special_item` | 通用映射（13 份）与三类特殊项目配置（3 行关键词，无编码） |
-| `rehab_treatment_cycle` / `rehab_treatment_log` | 长嘱记录单与滚动治疗记录（含 source） |
+| ~~`rehab_treatment_cycle`~~ | **已停用并删除**（2026-12-25） |
 | `rehab_assignment` / `rehab_swap_request` | 每日分配（含 start_status）与未开始任务调换申请 |
 | `rehab_task` | 待办中心 |
 | `rehab_sign_log` | 医生/患者签名留痕 |
 
 > **历次评估对比（R17）不新增业务表**：复用 `rehab_form_record` / `rehab_form_template` / `rehab_form_session` / `rehab_visit`（文书系统已建表仅需补 `rehab_visit` 的 `patient_id`/`visit_seq`，见脚本）。
 
-**索引要点**：`rehab_order(his_order_id, his_version)` 唯一；`rehab_assess_session(assessment_id, phase)` 唯一；`rehab_treatment_log(visit_no, his_order_id, 发生日期, 计费人)` 唯一（历史导入幂等）；`rehab_assignment(assign_date, staff_id)` 普通；`rehab_swap_request(assign_date, status, to_staff)` 普通；`rehab_task(assignee, status, due_at)` 普通。所有写操作同事务写 `rehab_change_log`，`action` 扩展 `order_sync/plan_create/execution_import/execution_add/assessment_create/assignment_upsert/swap_request/swap_decide/template_pick/sign_doctor/sign_patient/task_close`，并带操作人 `user_id/user_name`。
+**索引要点**：`rehab_order(his_order_id, his_version)` 唯一；`rehab_assess_session(assessment_id, phase)` 唯一；`rehab_assignment(assign_date, staff_id)` 普通；`rehab_swap_request(assign_date, status, to_staff)` 普通；`rehab_task(assignee, status, due_at)` 普通。所有写操作同事务写 `rehab_change_log`，`action` 扩展 `order_sync/plan_create/execution_import/execution_add/assessment_create/assignment_upsert/swap_request/swap_decide/template_pick/sign_doctor/sign_patient/task_close`，并带操作人 `user_id/user_name`。
 
 ---
 
@@ -560,8 +560,6 @@ score = W_load × (1 - 当日已分配数 / 当日上限)
 | GET | `/assessment/special-items` / POST `/assessment/special-items` | 特殊项目配置（关键词 / 候选模板 / 优先级）维护 |
 | POST | `/assessment/pick-template` | 医生为映射不到 / 特殊多选一人工选定一份模板（#10/#13） |
 | GET | `/treatment/cycles` / POST `/treatment/log` | 长嘱记录单查询 / 滚动新增一条治疗记录 |
-| POST | `/execution/import` | 历史执行/收费记录导入（#4/#15） |
-| POST | `/execution/add` | 新数据手动新增执行记录（#4/#15） |
 | GET | `/assignment/day` / POST `/assignment/upsert` | 当日分配查询 / 管理员任意调整（无需双方同意） |
 | POST | `/assignment/generate` | 触发当日自动分配（演练 / 写入） |
 | POST | `/assignment/swap/request` | 发起调换（仅未开始任务，选接收人 + 任务） |

@@ -28,9 +28,20 @@ def _confirmed(data: dict[str, Any]) -> bool:
     return str(data.get("confirm", "")).strip().lower() in _TRUE
 
 
+def _flag(data: dict[str, Any], key: str) -> bool:
+    return str(data.get(key, "")).strip().lower() in _TRUE
+
+
 def _operator(data: dict[str, Any]) -> str:
-    """操作人来自接口入参；OA 嵌入后由 OA 传入 user_name，缺省为固定账号。"""
-    return str(data.get("operator") or cfg.DEFAULT_OPERATOR).strip() or cfg.DEFAULT_OPERATOR
+    """操作人取当前登录人（OA 会话注入的姓名）；未传时返回空串，交由鉴权显式拒绝。
+
+    历史遗留的固定账号兜底会让漏传 operator 的请求被误判成管理员。
+    """
+    for key in ("operator_user_name", "operator", "name"):
+        value = str(data.get(key) or "").strip()
+        if value:
+            return value
+    return ""
 
 
 def _identity(data: dict[str, Any]) -> dict[str, str]:
@@ -46,8 +57,14 @@ def _identity(data: dict[str, Any]) -> dict[str, str]:
 
 
 def _authorized(store: RehabStore, data: dict[str, Any], *, super_only: bool = False) -> str:
-    """写接口统一鉴权：管理员可改数据，仅超级管理员可增删管理员。"""
+    """写接口统一鉴权：管理员可改数据，仅超级管理员可增删管理员。
+
+    操作人必须由前端按当前登录人传入；未传时不再用固定人名兜底，
+    直接按无权限拒绝，避免请求漏传 operator 时被误判成管理员。
+    """
     operator = _operator(data)
+    if not operator:
+        raise RehabError("缺少操作人：请刷新页面后重试（需传入当前登录人）")
     identity = _identity(data)
     if not store.is_admin(operator, **identity):
         raise RehabError(f"操作人「{operator}」不是康复排班管理员")
@@ -199,6 +216,23 @@ def list_schedule(request: Request) -> Any:
         return _handle_exception(exc)
 
 
+@router.get("/schedule/duty-staff")
+def duty_staff(request: Request) -> Any:
+    """某日某时段当班人员（排班 admin/duty），带岗位身份，供分配弹窗选人。"""
+    try:
+        data = _params(request)
+        if not data.get("cal_date") or not data.get("slot"):
+            raise RehabError("cal_date / slot 不能为空")
+        rows = RehabStore(db).duty_staff(
+            data["cal_date"], data["slot"],
+            role=data.get("role") or None,
+            dept_code=data.get("dept_code") or None,
+        )
+        return _ok({"rows": rows, "total": len(rows)})
+    except Exception as exc:  # noqa: BLE001
+        return _handle_exception(exc)
+
+
 @router.get("/schedule/week")
 def week_board(request: Request) -> Any:
     """按周返回排班矩阵数据：人员纵列 + 7 天 × AM/PM 横列 + 调休汇总。"""
@@ -214,6 +248,7 @@ def week_board(request: Request) -> Any:
             dept_code=data.get("dept_code") or None,
             role=data.get("role") or None,
             name=data.get("name") or data.get("keyword") or None,
+            compact=_flag(data, "compact"),
         )
         return _ok(result)
     except Exception as exc:  # noqa: BLE001
@@ -277,16 +312,10 @@ def list_credits(request: Request) -> Any:
         data = _params(request)
         staff_raw = data.get("staff_id")
         staff_id = int(staff_raw) if staff_raw not in (None, "") else None
-        rows = RehabStore(db).list_credits(staff_id=staff_id)
+        rows = RehabStore(db).list_credits(staff_id=staff_id, summary=_flag(data, "summary"))
         return _ok({"rows": rows, "total": len(rows)})
     except Exception as exc:  # noqa: BLE001
         return _handle_exception(exc)
-
-
-@router.get("/batches")
-def list_batches(request: Request) -> Any:
-    """兼容旧页面；批次功能已移除，恒返回空。"""
-    return _ok({"rows": [], "total": 0})
 
 
 @router.get("/admins")
@@ -294,6 +323,21 @@ def list_admins(request: Request) -> Any:
     try:
         rows = RehabStore(db).list_admins()
         return _ok({"rows": rows, "total": len(rows)})
+    except Exception as exc:  # noqa: BLE001
+        return _handle_exception(exc)
+
+
+@router.get("/me/permissions")
+def me_permissions(request: Request) -> Any:
+    """当前登录人的康复权限：是否管理员/超级管理员，供前端控制页面与 tab 显隐。"""
+    try:
+        data = _params(request)
+        store = RehabStore(db)
+        operator = _operator(data)
+        identity = _identity(data)
+        is_admin = store.is_admin(operator, **identity)
+        is_super = is_admin and store.is_super_admin(operator, **identity)
+        return _ok({"operator": operator, "is_admin": is_admin, "is_super": is_super})
     except Exception as exc:  # noqa: BLE001
         return _handle_exception(exc)
 

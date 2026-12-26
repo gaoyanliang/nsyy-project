@@ -93,8 +93,8 @@ CREATE TABLE IF NOT EXISTS rehab_change_log (
     after_value TEXT NULL COMMENT '变更后字段 JSON',
     PRIMARY KEY (log_id),
     KEY idx_rehab_log_time (op_time),
-    KEY idx_rehab_log_action (action),
-    KEY idx_rehab_log_operator (operator)
+    KEY idx_rehab_log_action_time (action, op_time),
+    KEY idx_rehab_log_operator_time (operator, op_time)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='康复排班数据修改审计记录';
 
 -- 管理员：三位种子管理员为超级管理员（可新增/删除管理员）；
