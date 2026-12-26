@@ -13,6 +13,11 @@
 # 日志在 /home/gyl/ns_service/logs/（无需 /var/log 写权限）。
 # ============================================================
 
+# ---- 康复医嘱抓取：每 5 分钟 ----
+# 只读 HIS PG（call_new_his_pg），按 xiugaisj 游标增量抓取 → 幂等入库 → 成功后推进游标；
+# 失败不推进，下次从旧游标重抓。timeout 240：超时直接杀掉，避免卡死残留到下一轮。
+*/5 * * * * cd /home/gyl/ns_service && GYL_CONFIG_DIR=/home/gyl/ns_service/config GYL_LOG_DIR=/home/gyl/ns_service/logs timeout 240 /home/gyl/.conda/envs/312/bin/python -m gylapi.api.rehab.record.sync_job >> /home/gyl/ns_service/logs/sync_job.log 2>&1
+
 # ---- 交接班调度：每 30 分钟 ----
 # timeout 900：超过 15 分钟直接杀掉，避免卡死进程残留到下一轮
 # GYL_CONFIG_DIR：与在线服务共用配置目录，切环境只改 gyl.env.active
